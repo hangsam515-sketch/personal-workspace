@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14532d">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>個人工作臺</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1 id="title">今日</h1><span id="date"></span></header>
+<main id="main"></main>
+<button id="fab" aria-label="新增">＋</button>
+<nav id="nav">
+  <button data-tab="today">今日</button>
+  <button data-tab="tasks">待辦</button>
+  <button data-tab="payables">應付款</button>
+  <button data-tab="claims">進度款</button>
+  <button data-tab="more">更多</button>
+</nav>
+<dialog id="dlg"><form id="form" method="dialog"></form></dialog>
+<script src="app.js"></script>
+</body>
+</html>
