@@ -60,6 +60,23 @@ function nextDue(t) {
   return iso(d);
 }
 
+const WEEK = '日一二三四五六';
+// 從今天起（含今天）第一個符合的星期幾／每月日期
+function firstWeekly(wd) {
+  const d = parse(today());
+  d.setDate(d.getDate() + (wd - d.getDay() + 7) % 7);
+  return iso(d);
+}
+function firstMonthly(day) {
+  const now = parse(today()), y = now.getFullYear(), m = now.getMonth();
+  const at = k => iso(new Date(y, m + k, Math.min(day, new Date(y, m + k + 1, 0).getDate())));
+  return at(0) >= today() ? at(0) : at(1);
+}
+const anchorOf = t => t.anchorDay || parse(t.due).getDate();
+const repeatText = t => t.repeat === 'daily' ? '每天'
+  : t.repeat === 'weekly' ? `每週${WEEK[parse(t.due).getDay()]}`
+  : t.repeat === 'monthly' ? `每月 ${anchorOf(t)} 日` : '';
+
 /* ---------- 進度款計算（單位：分） ---------- */
 const base = c => cents(c.certified !== '' && c.certified != null ? c.certified : c.claimed);
 const retention = c => c.status === '已提交' ? 0 : Math.round(base(c) * num(c.rate) / 100);
@@ -72,7 +89,9 @@ const FORMS = {
   tasks: { name: '待辦', fields: [
     ['title', '事項', 'text', { required: true }],
     ['due', '日期', 'date'],
-    ['repeat', '重複', 'select', { options: [['', '不重複'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']] }]] },
+    ['repeat', '重複', 'select', { options: [['', '不重複'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']] }],
+    ['weekday', '星期幾', 'select', { options: [1, 2, 3, 4, 5, 6, 0].map(d => [String(d), '星期' + '日一二三四五六'[d]]) }],
+    ['monthDay', '每月幾號（該月沒有這天就排在月底）', 'select', { options: Array.from({ length: 31 }, (_, i) => [String(i + 1), `${i + 1} 日`]) }]] },
   payables: { name: '應付款', fields: [
     ['vendor', '供應商／分包商', 'text', { required: true }],
     ['ref', '發票號碼', 'text'],
@@ -98,7 +117,12 @@ const FORMS = {
 
 function edit(list, id) {
   const def = FORMS[list], item = db[list].find(x => x.id === id);
-  const v = item || (list === 'tasks' ? { due: today() } : {});
+  const v = { ...(item || (list === 'tasks' ? { due: today() } : {})) };
+  if (list === 'tasks') {
+    const d = parse(v.due || today());
+    v.weekday = String(d.getDay());
+    v.monthDay = String(v.repeat === 'monthly' && v.anchorDay || d.getDate());
+  }
   const field = ([k, label, type, o = {}]) => {
     const req = o.required ? 'required' : '', val = esc(v[k]);
     let input;
@@ -111,14 +135,32 @@ function edit(list, id) {
     <div class="actions">${item ? '<button type="button" class="del">刪除</button>' : ''}<button type="button" class="cancel">取消</button><button class="primary">儲存</button></div>`;
   $('#form').onsubmit = () => {
     const data = Object.fromEntries(new FormData($('#form')));
-    if (list === 'tasks' && data.repeat) {
-      data.due = data.due || today();
-      // 日期沒改就沿用原本的每月基準日（例如 31 日）
-      data.anchorDay = item && item.due === data.due && item.anchorDay ? item.anchorDay : parse(data.due).getDate();
+    if (list === 'tasks') {
+      const wd = Number(data.weekday), day = Number(data.monthDay);
+      delete data.weekday; delete data.monthDay;
+      // 重複設定沒改就保留原本的到期日，逾期紀錄不會消失
+      const same = item && item.due && item.repeat === data.repeat;
+      if (data.repeat === 'daily') data.due = data.due || today();
+      if (data.repeat === 'weekly') data.due = same && parse(item.due).getDay() === wd ? item.due : firstWeekly(wd);
+      if (data.repeat === 'monthly') {
+        data.due = same && anchorOf(item) === day ? item.due : firstMonthly(day);
+        data.anchorDay = day;
+      }
     }
     if (item) Object.assign(item, data); else db[list].push({ id: uid(), done: false, ...data });
     save(); render();
   };
+  if (list === 'tasks') {
+    const f = $('#form'), el = f.elements;
+    const toggle = () => {
+      const r = el.repeat.value;
+      el.due.parentElement.hidden = r === 'weekly' || r === 'monthly';
+      el.weekday.parentElement.hidden = r !== 'weekly';
+      el.monthDay.parentElement.hidden = r !== 'monthly';
+    };
+    el.repeat.onchange = toggle;
+    toggle();
+  }
   $('#form .cancel').onclick = () => $('#dlg').close();
   if (item) $('#form .del').onclick = () => {
     if (!confirm('確定刪除？')) return;
@@ -178,7 +220,7 @@ const card = (list, x, main, side = '', check = false) => `<div class="card ${x.
 const stat = (label, v) => `<div class="stat"><span class="mut">${label}</span><b>${v}</b></div>`;
 const section = (title, html, empty) => `<h2>${title}</h2>${html || `<p class="mut">${empty}</p>`}`;
 
-const taskCard = t => card('tasks', t, `${esc(t.title)}<br>${dueText(t.due)}${t.repeat ? '<span class="mut"> · 重複</span>' : ''}`, '', true);
+const taskCard = t => card('tasks', t, `${esc(t.title)}<br>${dueText(t.due)}${t.repeat ? `<span class="mut"> · ${repeatText(t)}</span>` : ''}`, '', true);
 const payCard = p => card('payables', { ...p, done: !payOut(p) },
   `${esc(p.vendor)}<br><span class="mut">${esc([p.ref, p.project].filter(Boolean).join(' · '))}</span><br>${payOut(p) ? dueText(p.due) : '<span class="mut">已付清</span>'}`,
   `<span class="amt">${money(payOut(p))}</span>`);
