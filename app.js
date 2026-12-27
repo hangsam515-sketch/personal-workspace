@@ -1,7 +1,8 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
-const EMPTY = () => ({ tasks: [], payables: [], claims: [], notes: [], draft: '', lastBackup: '' });
-const LISTS = ['tasks', 'payables', 'claims', 'notes'];
+// 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], draft: '', lastBackup: '' });
+const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits'];
 
 function load() {
   let raw = null;
@@ -30,10 +31,6 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const today = () => iso(new Date());
 const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const diffDays = s => Math.round((parse(s) - parse(today())) / 864e5);
-const num = v => Number(v) || 0;
-const cents = v => Math.round(num(v) * 100);
-const money = c => 'RM ' + (c / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
 const byDate = k => (a, b) => (a[k] || '9999').localeCompare(b[k] || '9999');
 
 function dueText(s) {
@@ -77,12 +74,27 @@ const repeatText = t => t.repeat === 'daily' ? '每天'
   : t.repeat === 'weekly' ? `每週${WEEK[parse(t.due).getDay()]}`
   : t.repeat === 'monthly' ? `每月 ${anchorOf(t)} 日` : '';
 
-/* ---------- 進度款計算（單位：分） ---------- */
-const base = c => cents(c.certified !== '' && c.certified != null ? c.certified : c.claimed);
-const retention = c => c.status === '已提交' ? 0 : Math.round(base(c) * num(c.rate) / 100);
-const retHeld = c => Math.max(0, retention(c) - cents(c.released));
-const unpaid = c => Math.max(0, base(c) - retention(c) - cents(c.paid));
-const payOut = p => Math.max(0, cents(p.amount) - cents(p.paid));
+/* ---------- 重要日期與習慣 ---------- */
+// 下一次的日期（含今天）；不重複的就是原日期。該月沒有這天則取月底
+function nextDate(x) {
+  if (!x.repeat || x.date >= today()) return x.date;
+  const [, m, d] = x.date.split('-').map(Number), now = parse(today());
+  const clamp = (y, mon) => iso(new Date(y, mon, Math.min(d, new Date(y, mon + 1, 0).getDate())));
+  const at = k => x.repeat === 'yearly' ? clamp(now.getFullYear() + k, m - 1) : clamp(now.getFullYear(), now.getMonth() + k);
+  return at(0) >= today() ? at(0) : at(1);
+}
+const isNear = x => diffDays(nextDate(x)) <= Number(x.remind || 0);
+const daysAgo = n => { const d = parse(today()); d.setDate(d.getDate() - n); return iso(d); };
+// 連續天數：今天還沒打卡時，從昨天起算
+function streak(h) {
+  const done = new Set(h.log);
+  let i = done.has(today()) ? 0 : 1, n = 0;
+  while (done.has(daysAgo(i++))) n++;
+  return n;
+}
+function toggleDay(h, day) {
+  h.log = h.log.includes(day) ? h.log.filter(d => d !== day) : [...h.log, day];
+}
 
 /* ---------- 表單定義 ---------- */
 const FORMS = {
@@ -92,27 +104,14 @@ const FORMS = {
     ['repeat', '重複', 'select', { options: [['', '不重複'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']] }],
     ['weekday', '星期幾', 'select', { options: [1, 2, 3, 4, 5, 6, 0].map(d => [String(d), '星期' + '日一二三四五六'[d]]) }],
     ['monthDay', '每月幾號（該月沒有這天就排在月底）', 'select', { options: Array.from({ length: 31 }, (_, i) => [String(i + 1), `${i + 1} 日`]) }]] },
-  payables: { name: '應付款', fields: [
-    ['vendor', '供應商／分包商', 'text', { required: true }],
-    ['ref', '發票號碼', 'text'],
-    ['project', '工地／項目', 'text'],
-    ['amount', '發票金額 (RM)', 'number', { required: true }],
-    ['paid', '已付金額 (RM)', 'number'],
-    ['due', '到期日', 'date']] },
-  claims: { name: '進度款', fields: [
-    ['side', '類型', 'select', { options: [['收', '向業主／總包申請（應收）'], ['付', '分包商向我們申請（應付）']] }],
-    ['project', '工程項目', 'text', { required: true }],
-    ['party', '對方名稱', 'text'],
-    ['ref', '申請期數／編號', 'text'],
-    ['status', '狀態', 'select', { options: [['已提交', '已提交'], ['已核證', '已核證']] }],
-    ['claimed', '申請金額 (RM)', 'number', { required: true }],
-    ['certified', '核證金額 (RM)', 'number'],
-    ['rate', '保留金 %（依合約）', 'number'],
-    ['paid', '已收／已付 (RM)', 'number'],
-    ['due', '付款到期日', 'date'],
-    ['retDue', '保留金預計發還日', 'date'],
-    ['released', '已發還保留金 (RM)', 'number']] },
-  notes: { name: '速記', fields: [['text', '內容', 'textarea', { required: true }]] }
+  dates: { name: '重要日期', fields: [
+    ['title', '名稱（例如：生日、路稅、車險）', 'text', { required: true }],
+    ['date', '日期', 'date', { required: true }],
+    ['repeat', '重複', 'select', { options: [['', '不重複'], ['yearly', '每年'], ['monthly', '每月']] }],
+    ['remind', '幾天前顯示在「今日」', 'select', { options: [['30', '30 天'], ['14', '14 天'], ['7', '7 天'], ['3', '3 天'], ['0', '當天']] }]] },
+  habits: { name: '習慣', fields: [['name', '習慣名稱', 'text', { required: true }]] },
+  lists: { name: '清單', fields: [['name', '清單名稱（例如：購物、旅行行李）', 'text', { required: true }]] },
+  notes: { name: '筆記', fields: [['text', '內容', 'textarea', { required: true }]] }
 };
 
 function edit(list, id) {
@@ -147,7 +146,7 @@ function edit(list, id) {
         data.anchorDay = day;
       }
     }
-    if (item) Object.assign(item, data); else db[list].push({ id: uid(), done: false, ...data });
+    if (item) Object.assign(item, data); else db[list].push({ id: uid(), done: false, ...(list === 'habits' ? { log: [] } : {}), ...(list === 'lists' ? { items: [] } : {}), ...data });
     save(); render();
   };
   if (list === 'tasks') {
@@ -217,38 +216,43 @@ function noteAction(action, id) {
 const card = (list, x, main, side = '', check = false) => `<div class="card ${x.done ? 'done' : ''}">
   ${check ? `<button class="check" data-check="${esc(x.id)}" aria-label="完成">${x.done ? '✓' : ''}</button>` : ''}
   <div class="body" data-edit="${list}" data-id="${esc(x.id)}">${main}</div>${side}</div>`;
-const stat = (label, v) => `<div class="stat"><span class="mut">${label}</span><b>${v}</b></div>`;
-const section = (title, html, empty) => `<h2>${title}</h2>${html || `<p class="mut">${empty}</p>`}`;
+const section = (title, html, empty, add = '') => `<h2>${title}${add ? `<button data-add="${add}">＋ 新增</button>` : ''}</h2>${html || `<p class="mut">${empty}</p>`}`;
 
 const taskCard = t => card('tasks', t, `${esc(t.title)}<br>${dueText(t.due)}${t.repeat ? `<span class="mut"> · ${repeatText(t)}</span>` : ''}`, '', true);
-const payCard = p => card('payables', { ...p, done: !payOut(p) },
-  `${esc(p.vendor)}<br><span class="mut">${esc([p.ref, p.project].filter(Boolean).join(' · '))}</span><br>${payOut(p) ? dueText(p.due) : '<span class="mut">已付清</span>'}`,
-  `<span class="amt">${money(payOut(p))}</span>`);
-const claimCard = c => card('claims', c,
-  `[${esc(c.side || '收')}] ${esc(c.project)} <span class="mut">${esc([c.ref, c.party, c.status].filter(Boolean).join(' · '))}</span><br>
-  ${unpaid(c) ? dueText(c.due) : '<span class="mut">本期已結清</span>'}
-  ${retHeld(c) ? `<br><span class="mut">保留金 ${money(retHeld(c))} · 發還：</span>${dueText(c.retDue)}` : ''}`,
-  `<span class="amt">${money(unpaid(c))}</span>`);
+const repeatName = { yearly: '每年', monthly: '每月' };
+function dateCard(x) {
+  const next = nextDate(x), n = diffDays(next);
+  const left = n < 0 ? `<span class="amt bad">過了 ${-n} 天</span>` : n === 0 ? '<span class="amt warn">今天</span>' : `<span class="amt ${isNear(x) ? 'warn' : ''}">${n} 天</span>`;
+  return card('dates', x, `${esc(x.title)}<br><span class="mut">${next}${x.repeat ? ' · ' + repeatName[x.repeat] : ''}</span>`, left);
+}
+function habitCard(h) {
+  const days = [6, 5, 4, 3, 2, 1, 0].map(i => {
+    const day = daysAgo(i), on = h.log.includes(day);
+    return `<button class="day ${on ? 'on' : ''}" data-habit="${esc(h.id)}" data-day="${day}" aria-label="${day}" aria-pressed="${on}"><small>${i ? '週' + WEEK[parse(day).getDay()] : '今天'}</small>${on ? '✓' : parse(day).getDate()}</button>`;
+  }).join('');
+  return `<article class="note"><div class="body" data-edit="habits" data-id="${esc(h.id)}">${esc(h.name)} <span class="mut">· 連續 ${streak(h)} 天</span></div><div class="week">${days}</div></article>`;
+}
+function listCard(l) {
+  const items = [...l.items].sort((a, b) => !!a.done - !!b.done);
+  const left = items.filter(x => !x.done).length;
+  return `<article class="note"><div class="body title" data-edit="lists" data-id="${esc(l.id)}">${esc(l.name)} <span class="mut">${items.length ? `· 剩 ${left} 項` : ''}</span></div>
+    ${items.map(x => `<div class="item ${x.done ? 'done' : ''}"><button class="check" data-item="toggle" data-list="${esc(l.id)}" data-id="${esc(x.id)}" aria-label="打勾" aria-pressed="${!!x.done}">${x.done ? '✓' : ''}</button>
+      <span>${esc(x.text)}</span><button class="x" data-item="remove" data-list="${esc(l.id)}" data-id="${esc(x.id)}" aria-label="刪除">×</button></div>`).join('')}
+    <form class="additem" data-list="${esc(l.id)}"><input name="text" placeholder="新增項目" aria-label="新增項目" autocomplete="off" required><button>加入</button></form>
+    ${items.length > left ? `<footer><button data-item="reset" data-list="${esc(l.id)}">全部取消打勾</button><button data-item="clear" data-list="${esc(l.id)}">刪除已打勾</button></footer>` : ''}</article>`;
+}
 
 const VIEWS = {
   today() {
-    const soon = s => s && diffDays(s) <= 7;
     const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDate('due'));
-    const pays = db.payables.filter(p => payOut(p) && soon(p.due)).sort(byDate('due'));
-    const claims = db.claims.filter(c => (unpaid(c) && soon(c.due)) || (retHeld(c) && soon(c.retDue))).sort(byDate('due'));
+    const near = db.dates.filter(isNear).sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
     const hasData = LISTS.some(k => db[k].length);
     const stale = hasData && (!db.lastBackup || diffDays(db.lastBackup) <= -7);
     return (stale ? `<div class="card"><div class="body warn" data-go="more">${db.lastBackup ? '超過 7 天未備份' : '尚未備份過資料'}，點這裡匯出</div></div>` : '')
       + capture(1)
-      + '<div class="stats">'
-      + stat('應付款未付', money(sum(db.payables, payOut)))
-      + stat('分包進度款未付', money(sum(db.claims.filter(c => c.side === '付'), unpaid)))
-      + stat('進度款未收', money(sum(db.claims.filter(c => c.side !== '付'), unpaid)))
-      + stat('被扣保留金（應收）', money(sum(db.claims.filter(c => c.side !== '付'), retHeld)))
-      + '</div>'
       + section('今天要做', tasks.map(taskCard).join(''), '沒有到期事項')
-      + section('7 天內應付（含逾期）', pays.map(payCard).join(''), '沒有')
-      + section('7 天內進度款／保留金', claims.map(claimCard).join(''), '沒有');
+      + section('習慣打卡', db.habits.map(habitCard).join(''), '到「生活」頁新增習慣')
+      + section('快到的日期', near.map(dateCard).join(''), '沒有');
   },
   tasks() {
     const open = db.tasks.filter(t => !t.done).sort(byDate('due'));
@@ -256,37 +260,30 @@ const VIEWS = {
     return section('未完成', open.map(taskCard).join(''), '按右下角 ＋ 新增')
       + (done.length ? section('已完成', done.map(taskCard).join('')) : '');
   },
-  payables() {
-    const list = [...db.payables].sort((a, b) => !payOut(a) - !payOut(b) || byDate('due')(a, b));
-    return `<div class="stats">${stat('未付總額', money(sum(list, payOut)))}${stat('其中逾期', money(sum(list.filter(p => p.due && diffDays(p.due) < 0), payOut)))}</div>`
-      + section('發票', list.map(payCard).join(''), '按右下角 ＋ 新增');
+  lists() {
+    return db.lists.map(listCard).join('') || '<p class="empty">按右下角 ＋ 建立第一個清單</p>';
   },
-  claims() {
-    const list = [...db.claims].sort(byDate('due'));
-    return ['收', '付'].map(s => {
-      const l = list.filter(c => (c.side || '收') === s);
-      return section(s === '收' ? '應收（向業主／總包）' : '應付（分包商）',
-        l.length ? `<div class="stats">${stat(s === '收' ? '未收' : '未付', money(sum(l, unpaid)))}${stat('保留金未發還', money(sum(l, retHeld)))}</div><br>` + l.map(claimCard).join('') : '',
-        '按右下角 ＋ 新增');
-    }).join('');
+  life() {
+    const dates = [...db.dates].sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
+    return section('重要日期', dates.map(dateCard).join(''), '生日、路稅、保險到期都可以記在這裡', 'dates')
+      + section('習慣打卡', db.habits.map(habitCard).join(''), '例如運動、閱讀', 'habits');
   },
   notes() {
     return capture() + `<input id="search" type="search" placeholder="搜尋筆記" aria-label="搜尋筆記" value="${esc(query)}"><div id="notes">${noteList()}</div>`;
   },
   more() {
     return section('備份與匯出', `<p class="mut">資料只存在這部手機的瀏覽器。清除瀏覽資料會一併刪掉，請定期備份。上次備份：${esc(db.lastBackup) || '從未'}</p>
-      <div class="row"><button class="primary" data-act="backup">匯出備份</button><button data-act="restore">匯入備份</button>
-      <button data-act="csvPay">應付款 CSV</button><button data-act="csvClaim">進度款 CSV</button></div>`);
+      <div class="row"><button class="primary" data-act="backup">匯出備份</button><button data-act="restore">匯入備份</button></div>`);
   }
 };
 
-const TITLES = { today: '今日', tasks: '待辦', payables: '應付款', claims: '進度款', more: '備份與匯出', notes: '筆記' };
-const ADD = { today: 'tasks', tasks: 'tasks', payables: 'payables', claims: 'claims', more: 'notes', notes: 'notes' };
+const TITLES = { today: '今日', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', more: '備份' };
+const ADD = { today: 'tasks', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
-  $('#fab').hidden = tab === 'more';
+  $('#fab').hidden = !ADD[tab];
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
 }
 
@@ -297,9 +294,6 @@ function download(name, text, type) {
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-// 開頭是 = + - @ 的文字加上 '，避免被 Excel 當公式執行
-const cell = v => { let s = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-const csv = (name, rows) => download(`${name}-${today()}.csv`, '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv');
 const ACTIONS = {
   addNote() {
     const text = $('#draft').value.trim();
@@ -318,21 +312,18 @@ const ACTIONS = {
     input.onchange = async () => {
       try {
         const data = JSON.parse(await input.files[0].text());
-        if (!LISTS.every(k => Array.isArray(data[k]) && data[k].every(x => x && typeof x.id === 'string'))) throw 0;
+        const okList = a => Array.isArray(a) && a.every(x => x && typeof x.id === 'string');
+        // 舊版備份沒有清單、日期、習慣，仍可匯入
+        if (!okList(data.tasks) || !okList(data.notes) || !LISTS.every(k => data[k] === undefined || okList(data[k]))) throw 0;
+        if (!(data.lists || []).every(l => okList(l.items)) || !(data.habits || []).every(h => Array.isArray(h.log))
+          || !(data.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) throw 0;
         if (!confirm('匯入會取代目前手機上的全部資料，確定？')) return;
         db = { ...EMPTY(), ...data }; save(); render();
       } catch { alert('這不是有效的備份檔，資料沒有變更。'); }
     };
     input.click();
   },
-  csvPay() {
-    csv('payables', [['供應商', '發票號碼', '項目', '金額', '已付', '未付', '到期日'],
-      ...db.payables.map(p => [p.vendor, p.ref, p.project, num(p.amount), num(p.paid), payOut(p) / 100, p.due])]);
-  },
-  csvClaim() {
-    csv('claims', [['類型', '項目', '對方', '期數', '狀態', '申請', '核證', '保留金%', '已收付', '未收付', '保留金未發還', '到期日', '保留金發還日'],
-      ...db.claims.map(c => [c.side === '付' ? '應付' : '應收', c.project, c.party, c.ref, c.status, num(c.claimed), c.certified, num(c.rate), num(c.paid), unpaid(c) / 100, retHeld(c) / 100, c.due, c.retDue])]);
-  }
+
 };
 
 /* ---------- 事件 ---------- */
@@ -343,15 +334,36 @@ $('#fab').onclick = () => {
   if (tab === 'notes') { scrollTo(0, 0); $('#draft').focus(); }
   else edit(ADD[tab]);
 };
+function itemAction(action, listId, id) {
+  const l = db.lists.find(x => x.id === listId);
+  const before = l.items.map(x => ({ ...x }));
+  const undo = () => { l.items = before; };
+  if (action === 'toggle') { const x = l.items.find(x => x.id === id); x.done = !x.done; }
+  if (action === 'reset') { l.items.forEach(x => { x.done = false; }); toast('已全部取消打勾', undo); }
+  if (action === 'remove') { l.items = l.items.filter(x => x.id !== id); toast('已刪除項目', undo); }
+  if (action === 'clear') { l.items = l.items.filter(x => !x.done); toast('已刪除打勾的項目', undo); }
+  save(); render();
+}
+$('#main').onsubmit = e => {
+  e.preventDefault();
+  const id = e.target.dataset.list, text = e.target.elements.text.value.trim();
+  if (!text) return;
+  db.lists.find(l => l.id === id).items.push({ id: uid(), text, done: false });
+  save(); render();
+  $(`.additem[data-list="${id}"] input`).focus();
+};
 $('#main').oninput = e => {
   if (e.target.id === 'draft') { db.draft = e.target.value; save(); }
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
 };
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item]');
   if (!el) return;
   const d = el.dataset;
-  if (d.note) noteAction(d.note, d.id);
+  if (d.add) edit(d.add);
+  else if (d.habit) { toggleDay(db.habits.find(h => h.id === d.habit), d.day); save(); render(); }
+  else if (d.item) itemAction(d.item, d.list, d.id);
+  else if (d.note) noteAction(d.note, d.id);
   else if (d.go) { tab = d.go; render(); }
   else if (d.act) ACTIONS[d.act]();
   else if (d.edit) edit(d.edit, d.id);
@@ -366,7 +378,7 @@ $('#main').onclick = e => {
   }
 };
 // 回到 app 時更新日期；正在打字時不重畫，避免中斷輸入
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !['draft', 'search'].includes(document.activeElement?.id)) render(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.activeElement?.matches('#main input, #main textarea')) render(); });
 render();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
