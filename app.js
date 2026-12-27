@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
-const EMPTY = () => ({ tasks: [], payables: [], claims: [], notes: [], lastBackup: '' });
+const EMPTY = () => ({ tasks: [], payables: [], claims: [], notes: [], draft: '', lastBackup: '' });
 const LISTS = ['tasks', 'payables', 'claims', 'notes'];
 
 function load() {
@@ -128,6 +128,49 @@ function edit(list, id) {
   $('#dlg').showModal();
 }
 
+/* ---------- 筆記 ---------- */
+let query = '';
+const when = ms => ms ? new Date(ms).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const noteCard = n => `<article class="note ${n.pinned ? 'pinned' : ''}">
+  <div class="body" data-edit="notes" data-id="${esc(n.id)}">${esc(n.text).replace(/\n/g, '<br>')}</div>
+  <footer><span class="mut">${when(n.created)}</span>
+  <button data-note="pin" data-id="${esc(n.id)}">${n.pinned ? '取消置頂' : '置頂'}</button>
+  <button data-note="task" data-id="${esc(n.id)}">轉待辦</button>
+  <button data-note="del" data-id="${esc(n.id)}">刪除</button></footer></article>`;
+function noteList() {
+  const q = query.trim().toLowerCase();
+  const list = db.notes.slice().reverse()
+    .filter(n => !q || String(n.text).toLowerCase().includes(q))
+    .sort((a, b) => !!b.pinned - !!a.pinned);
+  return list.map(noteCard).join('') || `<p class="empty">${q ? '找不到符合的筆記' : '還沒有筆記，想到什麼先記下來'}</p>`;
+}
+const capture = (rows = 3) => `<div class="capture"><textarea id="draft" rows="${rows}" placeholder="臨時記一下…" aria-label="新筆記">${esc(db.draft)}</textarea>
+  <button class="primary" data-act="addNote">儲存</button></div>`;
+
+let toastTimer;
+function toast(text, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button>復原</button>' : ''}`;
+  t.classList.add('show');
+  if (undo) t.querySelector('button').onclick = () => { undo(); save(); render(); t.classList.remove('show'); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+}
+function noteAction(action, id) {
+  const i = db.notes.findIndex(n => n.id === id), n = db.notes[i];
+  if (!n) return;
+  if (action === 'pin') n.pinned = !n.pinned;
+  else if (action === 'task') {
+    const task = { id: uid(), done: false, title: String(n.text).split('\n')[0].slice(0, 80), due: today(), repeat: '' };
+    db.tasks.push(task);
+    toast('已加入今天的待辦', () => { db.tasks = db.tasks.filter(t => t.id !== task.id); });
+  } else {
+    db.notes.splice(i, 1);
+    toast('已刪除筆記', () => db.notes.splice(i, 0, n));
+  }
+  save(); render();
+}
+
 /* ---------- 畫面 ---------- */
 const card = (list, x, main, side = '', check = false) => `<div class="card ${x.done ? 'done' : ''}">
   ${check ? `<button class="check" data-check="${esc(x.id)}" aria-label="完成">${x.done ? '✓' : ''}</button>` : ''}
@@ -154,6 +197,7 @@ const VIEWS = {
     const hasData = LISTS.some(k => db[k].length);
     const stale = hasData && (!db.lastBackup || diffDays(db.lastBackup) <= -7);
     return (stale ? `<div class="card"><div class="body warn" data-go="more">${db.lastBackup ? '超過 7 天未備份' : '尚未備份過資料'}，點這裡匯出</div></div>` : '')
+      + capture(1)
       + '<div class="stats">'
       + stat('應付款未付', money(sum(db.payables, payOut)))
       + stat('分包進度款未付', money(sum(db.claims.filter(c => c.side === '付'), unpaid)))
@@ -184,21 +228,24 @@ const VIEWS = {
         '按右下角 ＋ 新增');
     }).join('');
   },
+  notes() {
+    return capture() + `<input id="search" type="search" placeholder="搜尋筆記" aria-label="搜尋筆記" value="${esc(query)}"><div id="notes">${noteList()}</div>`;
+  },
   more() {
-    return section('速記', db.notes.slice().reverse().map(n => card('notes', n, esc(n.text).replace(/\n/g, '<br>'))).join(''), '按右下角 ＋ 新增')
-      + section('備份與匯出', `<p class="mut">資料只存在這部手機的瀏覽器。清除瀏覽資料會一併刪掉，請定期備份。上次備份：${esc(db.lastBackup) || '從未'}</p>
+    return section('備份與匯出', `<p class="mut">資料只存在這部手機的瀏覽器。清除瀏覽資料會一併刪掉，請定期備份。上次備份：${esc(db.lastBackup) || '從未'}</p>
       <div class="row"><button class="primary" data-act="backup">匯出備份</button><button data-act="restore">匯入備份</button>
       <button data-act="csvPay">應付款 CSV</button><button data-act="csvClaim">進度款 CSV</button></div>`);
   }
 };
 
-const TITLES = { today: '今日', tasks: '待辦', payables: '應付款', claims: '進度款', more: '更多' };
-const ADD = { today: 'tasks', tasks: 'tasks', payables: 'payables', claims: 'claims', more: 'notes' };
+const TITLES = { today: '今日', tasks: '待辦', payables: '應付款', claims: '進度款', more: '備份與匯出', notes: '筆記' };
+const ADD = { today: 'tasks', tasks: 'tasks', payables: 'payables', claims: 'claims', more: 'notes', notes: 'notes' };
 function render() {
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
-  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#fab').hidden = tab === 'more';
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
 }
 
 /* ---------- 匯出匯入 ---------- */
@@ -212,6 +259,12 @@ function download(name, text, type) {
 const cell = v => { let s = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
 const csv = (name, rows) => download(`${name}-${today()}.csv`, '\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv');
 const ACTIONS = {
+  addNote() {
+    const text = $('#draft').value.trim();
+    if (!text) return $('#draft').focus();
+    db.notes.push({ id: uid(), done: false, text, created: Date.now() });
+    db.draft = ''; save(); render(); toast('已儲存到筆記');
+  },
   backup() {
     db.lastBackup = today(); save();
     download(`workbench-backup-${today()}.json`, JSON.stringify(db, null, 2), 'application/json');
@@ -241,13 +294,23 @@ const ACTIONS = {
 };
 
 /* ---------- 事件 ---------- */
-$('#nav').onclick = e => { const t = e.target.dataset.tab; if (t) { tab = t; render(); scrollTo(0, 0); } };
-$('#fab').onclick = () => edit(ADD[tab]);
+const go = e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; render(); scrollTo(0, 0); } };
+$('#nav').onclick = go;
+$('header').onclick = go;
+$('#fab').onclick = () => {
+  if (tab === 'notes') { scrollTo(0, 0); $('#draft').focus(); }
+  else edit(ADD[tab]);
+};
+$('#main').oninput = e => {
+  if (e.target.id === 'draft') { db.draft = e.target.value; save(); }
+  if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
+};
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note]');
   if (!el) return;
   const d = el.dataset;
-  if (d.go) { tab = d.go; render(); }
+  if (d.note) noteAction(d.note, d.id);
+  else if (d.go) { tab = d.go; render(); }
   else if (d.act) ACTIONS[d.act]();
   else if (d.edit) edit(d.edit, d.id);
   else {
@@ -260,7 +323,8 @@ $('#main').onclick = e => {
     save(); render();
   }
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+// 回到 app 時更新日期；正在打字時不重畫，避免中斷輸入
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !['draft', 'search'].includes(document.activeElement?.id)) render(); });
 render();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
