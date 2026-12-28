@@ -31,6 +31,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const today = () => iso(new Date());
 const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const diffDays = s => Math.round((parse(s) - parse(today())) / 864e5);
+const byDue = (a, b) => `${a.due || '9999'} ${a.time || ''}`.localeCompare(`${b.due || '9999'} ${b.time || ''}`);
 const byDate = k => (a, b) => (a[k] || '9999').localeCompare(b[k] || '9999');
 
 function dueText(s) {
@@ -96,11 +97,68 @@ function toggleDay(h, day) {
   h.log = h.log.includes(day) ? h.log.filter(d => d !== day) : [...h.log, day];
 }
 
+/* ---------- 手機行事曆 ---------- */
+function calendarData(t) {
+  const d = parse(t.due || today());
+  const day = x => `${x.getFullYear()}${pad(x.getMonth() + 1)}${pad(x.getDate())}`;
+  const stamp = x => `${day(x)}T${pad(x.getHours())}${pad(x.getMinutes())}00`;
+  let start, end;
+  if (t.time) {
+    const [h, m] = t.time.split(':').map(Number);
+    d.setHours(h, m);
+    start = stamp(d); end = stamp(new Date(d.getTime() + 30 * 60000));
+  } else {
+    start = day(d);
+    const next = new Date(d); next.setDate(next.getDate() + 1);
+    end = day(next);
+  }
+  let rule = '';
+  if (t.repeat === 'daily') rule = 'FREQ=DAILY';
+  if (t.repeat === 'weekly') rule = 'FREQ=WEEKLY;BYDAY=' + ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][d.getDay()];
+  if (t.repeat === 'monthly') {
+    const n = anchorOf(t);
+    // 29–31 日：該月沒有這天就排在月底，和 app 的算法一致
+    rule = 'FREQ=MONTHLY;BYMONTHDAY=' + (n <= 28 ? n : Array.from({ length: n - 27 }, (_, i) => 28 + i).join(',') + ';BYSETPOS=-1');
+  }
+  return { start, end, rule };
+}
+function googleLink(t) {
+  const { start, end, rule } = calendarData(t);
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: `${start}/${end}`, ctz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  if (rule) q.set('recur', 'RRULE:' + rule);
+  return 'https://calendar.google.com/calendar/render?' + q;
+}
+function icsText(t) {
+  const { start, end, rule } = calendarData(t);
+  const text = String(t.title).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  const type = t.time ? '' : ';VALUE=DATE';
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//personal-workbench//zh', 'BEGIN:VEVENT',
+    `UID:${t.id}@personal-workbench`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d{3}/g, '')}`,
+    `DTSTART${type}:${start}`, `DTEND${type}:${end}`, ...(rule ? ['RRULE:' + rule] : []), `SUMMARY:${text}`,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${text}`, `TRIGGER:${t.time ? 'PT0M' : 'PT9H'}`, 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+}
+function calendarDialog(id) {
+  const t = db.tasks.find(x => x.id === id);
+  const past = !t.repeat && t.due && (t.due < today() || (t.due === today() && t.time && t.time < new Date().toTimeString().slice(0, 5)));
+  $('#form').innerHTML = `<h2>加到行事曆</h2><p>${esc(t.title)}<br><span class="mut">${esc([t.due, t.time || '整天', repeatText(t)].filter(Boolean).join(' · '))}</span></p>
+    ${past ? '<p class="bad">這個時間已經過了，行事曆不會再提醒。請先修改日期或時間。</p>' : ''}
+    <p class="mut">重複加入會出現兩筆。之後在這裡修改或完成，行事曆不會跟著變。</p>
+    <a class="button primary" href="${esc(googleLink(t))}" target="_blank" rel="noopener">用 Google 日曆加入</a>
+    <button type="button" class="ics">下載行事曆檔案 (.ics)</button>
+    <div class="actions"><button type="button" class="cancel">關閉</button></div>`;
+  $('#form').onsubmit = null;
+  $('#form .ics').onclick = () => download('task.ics', icsText(t), 'text/calendar');
+  $('#form .cancel').onclick = () => $('#dlg').close();
+  $('#dlg').showModal();
+}
+
 /* ---------- 表單定義 ---------- */
 const FORMS = {
   tasks: { name: '待辦', fields: [
     ['title', '事項', 'text', { required: true }],
     ['due', '日期', 'date'],
+    ['time', '提醒時間（不填就是整天）', 'time'],
     ['repeat', '重複', 'select', { options: [['', '不重複'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']] }],
     ['weekday', '星期幾', 'select', { options: [1, 2, 3, 4, 5, 6, 0].map(d => [String(d), '星期' + '日一二三四五六'[d]]) }],
     ['monthDay', '每月幾號（該月沒有這天就排在月底）', 'select', { options: Array.from({ length: 31 }, (_, i) => [String(i + 1), `${i + 1} 日`]) }]] },
@@ -218,7 +276,8 @@ const card = (list, x, main, side = '', check = false) => `<div class="card ${x.
   <div class="body" data-edit="${list}" data-id="${esc(x.id)}">${main}</div>${side}</div>`;
 const section = (title, html, empty, add = '') => `<h2>${title}${add ? `<button data-add="${add}">＋ 新增</button>` : ''}</h2>${html || `<p class="mut">${empty}</p>`}`;
 
-const taskCard = t => card('tasks', t, `${esc(t.title)}<br>${dueText(t.due)}${t.repeat ? `<span class="mut"> · ${repeatText(t)}</span>` : ''}`, '', true);
+const taskCard = t => card('tasks', t, `${esc(t.title)}<br>${dueText(t.due)}${t.time ? `<span class="mut"> · ${esc(t.time)}</span>` : ''}${t.repeat ? `<span class="mut"> · ${repeatText(t)}</span>` : ''}`,
+  t.done ? '' : `<button class="iconbtn" data-cal="${esc(t.id)}" aria-label="加到行事曆"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4m8-4v4M12 13v4m-2-2h4"/></svg></button>`, true);
 const repeatName = { yearly: '每年', monthly: '每月' };
 function dateCard(x) {
   const next = nextDate(x), n = diffDays(next);
@@ -244,7 +303,7 @@ function listCard(l) {
 
 const VIEWS = {
   today() {
-    const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDate('due'));
+    const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDue);
     const near = db.dates.filter(isNear).sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
     const hasData = LISTS.some(k => db[k].length);
     const stale = hasData && (!db.lastBackup || diffDays(db.lastBackup) <= -7);
@@ -255,7 +314,7 @@ const VIEWS = {
       + section('快到的日期', near.map(dateCard).join(''), '沒有');
   },
   tasks() {
-    const open = db.tasks.filter(t => !t.done).sort(byDate('due'));
+    const open = db.tasks.filter(t => !t.done).sort(byDue);
     const done = db.tasks.filter(t => t.done);
     return section('未完成', open.map(taskCard).join(''), '按右下角 ＋ 新增')
       + (done.length ? section('已完成', done.map(taskCard).join('')) : '');
@@ -357,10 +416,11 @@ $('#main').oninput = e => {
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
 };
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal]');
   if (!el) return;
   const d = el.dataset;
-  if (d.add) edit(d.add);
+  if (d.cal) calendarDialog(d.cal);
+  else if (d.add) edit(d.add);
   else if (d.habit) { toggleDay(db.habits.find(h => h.id === d.habit), d.day); save(); render(); }
   else if (d.item) itemAction(d.item, d.list, d.id);
   else if (d.note) noteAction(d.note, d.id);

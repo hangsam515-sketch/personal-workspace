@@ -51,3 +51,6 @@ h2 button{border:0;background:none;color:var(--acc);padding:6px 4px}
 .item.done span{text-decoration:line-through;color:var(--mut)}
 .x{border:0;background:none;color:var(--mut);font-size:22px;padding:2px 8px}
 .additem{display:flex;gap:8px;margin:12px 0 8px}.additem input{margin:0;min-width:0}.additem button{flex:none}
+a.button,.ics{display:block;width:100%;text-align:center;text-decoration:none;border-radius:12px;padding:11px;margin-bottom:8px}
+a.button.primary{background:var(--acc);color:var(--onacc);font-weight:600}
+.card .iconbtn{flex:none;color:var(--acc)}
