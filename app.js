@@ -1,12 +1,12 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], dashboard: ['backup','capture','tasks','events','habits','dates','healthSummary','documentAlerts'], draft: '', lastBackup: '' });
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], dashboard: ['backup','capture','tasks','events','upcomingEvents','habits','dates','healthSummary','documentAlerts','recentNotes'], draft: '', lastBackup: '' });
 const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords', 'documents'];
 
 
 // Secure local vault: IndexedDB stores only encrypted application data.
-// Password and Recovery Key wrap a randomly generated AES-256-GCM data key.
+// Master Password, Recovery Key, and optional local PIN wrap a randomly generated AES-256-GCM data key.
 const VAULT_DB = 'personal-workspace-vault';
 const VAULT_VERSION = 1;
 const PBKDF2_ITERATIONS = 600000;
@@ -133,6 +133,49 @@ async function createVault(password) {
   return recoveryKey;
 }
 
+async function createPinWrap(pin) {
+  if (!/^\d{6}$/.test(pin)) throw new Error('PIN 必須是 6 位數字。');
+  const rawKey = await crypto.subtle.exportKey('raw', dataKey);
+  const nextMeta = { ...vaultMeta, pinWrap:await wrapDataKey(rawKey, pin, randomBytes(16)),
+    pinKdf:'PBKDF2-SHA-256', pinIterations:PBKDF2_ITERATIONS };
+  await idbPut('records', nextMeta, 'meta');
+  vaultMeta = nextMeta;
+}
+async function unlockWithPin(pin) {
+  if (!/^\d{6}$/.test(pin) || !vaultMeta?.pinWrap) throw new Error('PIN 不正確。');
+  dataKey = await unwrapDataKey(vaultMeta.pinWrap, pin);
+  db = { ...EMPTY(), ...(await decryptPayload(await idbGet('records','data'), dataKey)) };
+}
+function pinDots(value) {
+  return Array.from({length:6}, (_,i)=>`<span class="pin-dot ${i < value.length ? 'filled' : ''}"></span>`).join('');
+}
+function showPinSetupScreen(gate, message = '設定 6 位數 PIN，方便日常快速解鎖。') {
+  let first = '';
+  let stage = 'first';
+  const paint = (error='') => {
+    gate.innerHTML = `<div class="vault-card pin-card"><div class="vault-mark">PW</div>
+      <h1>${stage==='first'?'設定快速解鎖 PIN':'確認 PIN'}</h1>
+      <p>${stage==='first'?esc(message):'請再次輸入相同的 6 位數 PIN。'}</p>
+      ${error?`<p class="vault-error">${esc(error)}</p>`:''}
+      <div class="pin-dots" aria-label="已輸入 ${pinInput.length} 位數">${pinDots(pinInput)}</div>
+      <div class="pin-pad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','clear','0','back'].map(k=>`<button type="button" data-pin-key="${k}">${k==='clear'?'清除':k==='back'?'⌫':k}</button>`).join('')}</div>
+      <button id="pin-setup-cancel" class="text-button" type="button">稍後使用 Owner 密碼</button>
+    </div>`;
+    gate.querySelectorAll('[data-pin-key]').forEach(b=>b.onclick=()=>{
+      const k=b.dataset.pinKey;
+      if(k==='clear') pinInput=''; else if(k==='back') pinInput=pinInput.slice(0,-1); else if(pinInput.length<6) pinInput+=k;
+      if(pinInput.length===6){
+        if(stage==='first'){ first=pinInput; pinInput=''; stage='confirm'; paint(); }
+        else if(pinInput!==first){ pinInput=''; paint('兩次 PIN 不一致，請重新設定。'); }
+        else { createPinWrap(pinInput).then(()=>{ pinInput=''; gate.remove(); revealApp(); startSessionMonitor(); }).catch(err=>paint(err.message)); }
+      } else paint();
+    });
+    $('#pin-setup-cancel').onclick=async()=>{ pinInput=''; await persistSessionUnlock(); gate.remove(); revealApp(); startSessionMonitor(); };
+  };
+  let pinInput=''; paint(); gate.hidden=false;
+}
+let pinInput='';
+
 function showRecoveryScreen(gate, recovery) {
   gate.innerHTML = `<div class="vault-card"><div class="vault-mark">PW</div><h1>請保存 Recovery Key</h1>
     <p>這是復原資料的唯一備援密鑰。請保存在安全位置；不會儲存在未加密的本機資料中。</p>
@@ -144,6 +187,7 @@ function showRecoveryScreen(gate, recovery) {
   $('#recovery-saved').onchange = e => $('#finish-vault').disabled = !e.target.checked;
   $('#finish-vault').onclick = async () => {
     sessionStorage.removeItem('pw_pending_recovery');
+    if (!vaultMeta.pinWrap) { showPinSetupScreen(gate); return; }
     try { await persistSessionUnlock(); } catch (err) { console.warn('Session restore unavailable:', err); }
     gate.remove(); revealApp(); startSessionMonitor();
   };
@@ -154,18 +198,46 @@ function showGate(mode, message = '') {
   if (!gate) { gate = document.createElement('section'); gate.id='vault-gate'; document.body.appendChild(gate); }
   const setup = mode === 'setup';
   const recover = mode === 'recover';
+  const master = mode === 'master';
+  const pinMode = mode === 'unlock' && !!vaultMeta?.pinWrap;
+  if (pinMode) {
+    pinInput='';
+    gate.innerHTML = `<div class="vault-card pin-card"><div class="vault-mark">PW</div><h1>個人工作臺已鎖定</h1>
+      <p>輸入 6 位數 PIN 以快速解鎖。</p>${message?`<p class="vault-error">${esc(message)}</p>`:''}
+      <div class="pin-dots" aria-label="已輸入 ${pinInput.length} 位數">${pinDots(pinInput)}</div>
+      <div class="pin-pad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','clear','0','back'].map(k=>`<button type="button" data-pin-key="${k}">${k==='clear'?'清除':k==='back'?'⌫':k}</button>`).join('')}</div>
+      <button id="master-mode" class="text-button" type="button">使用 Owner Master Password</button>
+      <button id="recover-mode" class="text-button" type="button">使用 Recovery Key</button>
+    </div>`;
+    const updateDots=()=>{const d=gate.querySelector('.pin-dots'); if(d)d.innerHTML=pinDots(pinInput);};
+    gate.querySelectorAll('[data-pin-key]').forEach(b=>b.onclick=async()=>{
+      const k=b.dataset.pinKey;
+      if(k==='clear') pinInput=''; else if(k==='back') pinInput=pinInput.slice(0,-1); else if(pinInput.length<6) pinInput+=k;
+      updateDots();
+      if(pinInput.length===6){
+        const candidate=pinInput; pinInput=''; updateDots();
+        gate.querySelectorAll('[data-pin-key]').forEach(x=>x.disabled=true);
+        try { await unlockWithPin(candidate); await persistSessionUnlock(); gate.remove(); revealApp(); startSessionMonitor(); }
+        catch { showGate('unlock','PIN 不正確，請再試一次。'); }
+      }
+    });
+    $('#master-mode').onclick=()=>showGate('master');
+    $('#recover-mode').onclick=()=>showGate('recover');
+    gate.hidden=false; return;
+  }
   gate.innerHTML = `<div class="vault-card">
     <div class="vault-mark">PW</div>
-    <h1>${setup ? '建立個人工作臺保險庫' : recover ? '使用 Recovery Key 復原' : '個人工作臺已鎖定'}</h1>
-    <p>${setup ? '建立 Owner 密碼。你的資料會以 AES-256-GCM 加密後儲存在本機。' : recover ? '輸入 Recovery Key，並設定新的 Owner 密碼。' : '輸入 Owner 密碼以解鎖本機資料。'}</p>
+    <h1>${setup ? '建立個人工作臺保險庫' : recover ? '使用 Recovery Key 復原' : master ? 'Owner Master Password' : '個人工作臺已鎖定'}</h1>
+    <p>${setup ? '建立 Owner 密碼。你的資料會以 AES-256-GCM 加密後儲存在本機。' : recover ? '輸入 Recovery Key，並設定新的 Owner 密碼。' : '輸入 Owner Master Password 以解鎖本機資料。'}</p>
     ${message ? `<p class="vault-error">${esc(message)}</p>` : ''}
     <form id="vault-form">
       ${recover ? '<label>Recovery Key<input name="recovery" autocomplete="off" autocapitalize="none" required></label>' : ''}
-      ${!recover ? '<label>Owner 密碼<input name="password" type="password" autocomplete="current-password" minlength="12" required></label>' : ''}
-      ${setup ? '<label>確認 Owner 密碼<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>' : recover ? '<label>新的 Owner 密碼<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label><label>確認新 Owner 密碼<input name="confirmAgain" type="password" autocomplete="new-password" minlength="12" required></label>' : ''}
+      ${!recover ? '<label>Owner Master Password<input name="password" type="password" autocomplete="current-password" minlength="12" required></label>' : ''}
+      ${setup ? '<label>確認 Owner Master Password<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>' : recover ? '<label>新的 Owner Master Password<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label><label>確認新 Owner Master Password<input name="confirmAgain" type="password" autocomplete="new-password" minlength="12" required></label>' : ''}
       <button class="primary" type="submit">${setup ? '建立保險庫' : recover ? '復原並設定新密碼' : '解鎖'}</button>
     </form>
-    ${mode === 'unlock' ? '<button id="recover-mode" class="text-button" type="button">使用 Recovery Key</button>' : ''}
+    ${mode === 'unlock' || master ? '<button id="recover-mode" class="text-button" type="button">使用 Recovery Key</button>' : ''}
+    ${master && vaultMeta?.pinWrap ? '<button id="pin-mode" class="text-button" type="button">返回 PIN 解鎖</button>' : ''}
     <p class="vault-foot">資料只儲存在此裝置的瀏覽器。清除網站資料前，請先建立加密備份。</p>
   </div>`;
   gate.hidden = false;
@@ -204,15 +276,18 @@ function showGate(mode, message = '') {
       }
       const pendingRecovery = sessionStorage.getItem('pw_pending_recovery');
       if (pendingRecovery) { showRecoveryScreen(gate, pendingRecovery); return; }
+      if (!vaultMeta.pinWrap) { showPinSetupScreen(gate); return; }
       await persistSessionUnlock();
       gate.remove(); revealApp(); startSessionMonitor();
     } catch (err) {
       dataKey=null;
-      showGate(mode, err instanceof DOMException ? '密碼或 Recovery Key 不正確，或資料驗證失敗。' : err.message);
+      showGate(mode, err instanceof DOMException ? 'Owner Master Password 或 Recovery Key 不正確，或資料驗證失敗。' : err.message);
     }
   };
   const recoveryButton = $('#recover-mode');
   if (recoveryButton) recoveryButton.onclick = () => showGate('recover');
+  const pinButton = $('#pin-mode');
+  if (pinButton) pinButton.onclick = () => showGate('unlock');
 }
 function revealApp() {
   document.querySelectorAll('body > header, body > main, body > nav, body > #fab, body > #toast').forEach(x => x.hidden = false);
@@ -264,13 +339,13 @@ function stopSessionMonitor() {
   if (sessionTimer) clearInterval(sessionTimer);
   sessionTimer = null;
 }
-function lockVault(message = '工作階段已鎖定，請輸入 Owner 密碼。') {
+function lockVault(message = '') {
   stopSessionMonitor();
   clearSessionUnlock();
   try { document.getElementById('dlg')?.close(); } catch {}
   dataKey = null;
   db = EMPTY();
-  showGate('unlock', message);
+  showGate('unlock', message || (vaultMeta?.pinWrap ? '工作階段已鎖定，請輸入 6 位數 PIN。' : '工作階段已鎖定，請輸入 Owner Master Password。'));
 }
 function startSessionMonitor() {
   stopSessionMonitor();
@@ -889,10 +964,25 @@ const VIEWS = {
       dates: section('快到的日期', near.map(dateCard).join(''), '沒有'),
       healthSummary: (() => { const s=healthSummaryData(); return section('健康摘要',
         `<div class="health-mini-grid"><div><small>最近體重</small><strong>${s.latestWeight?`${s.latestWeight.weight} kg`:'—'}</strong></div><div><small>本週運動</small><strong>${s.workoutMinutes} 分鐘</strong></div><div><small>今日飲水</small><strong>${s.water.toLocaleString()} ml</strong></div></div><button class="text-button" data-go="health">查看健康紀錄 →</button>`, '尚無健康資料'); })(),
-      documentAlerts: (() => { const a=documentAlerts(); return section('文件到期提醒', a.slice(0,4).map(d=>`<button class="doc-alert-row" data-doc-edit="${esc(d.id)}"><strong>${esc(d.name)}</strong><small>${diffDays(d.expiryDate)<0?'已過期':diffDays(d.expiryDate)===0?'今天到期':`${diffDays(d.expiryDate)} 天後到期`}</small></button>`).join('') + `<button class="text-button" data-go="vault">開啟文件保險庫 →</button>`, '沒有即將到期的文件'); })()
+      documentAlerts: (() => { const a=documentAlerts(); return section('文件到期提醒', a.slice(0,4).map(d=>`<button class="doc-alert-row" data-doc-edit="${esc(d.id)}"><strong>${esc(d.name)}</strong><small>${diffDays(d.expiryDate)<0?'已過期':diffDays(d.expiryDate)===0?'今天到期':`${diffDays(d.expiryDate)} 天後到期`}</small></button>`).join('') + `<button class="text-button" data-go="vault">開啟文件保險庫 →</button>`, '沒有即將到期的文件'); })(),
+      upcomingEvents: (() => {
+        const rows = [];
+        for (let i=0;i<7;i++) {
+          const d = new Date(); d.setDate(d.getDate()+i); const day=iso(d);
+          const items = db.events.filter(e=>eventOccursOn(e,day)).sort((a,b)=>(a.startTime||'99:99').localeCompare(b.startTime||'99:99'));
+          items.forEach(e=>rows.push(`<div class="upcoming-event"><small>${i===0?'今天':i===1?'明天':d.toLocaleDateString('zh-TW',{month:'numeric',day:'numeric',weekday:'short'})}</small>${calendarEntryCard({kind:'event',id:e.id,title:e.title,time:e.startTime||'',category:e.category,repeat:e.repeat})}</div>`));
+        }
+        return section('未來 7 天行程', rows.join(''), '未來 7 天沒有行程');
+      })(),
+      recentNotes: (() => {
+        const items=db.notes.slice().sort((a,b)=>(b.created||0)-(a.created||0)).slice(0,3);
+        return section('最近筆記', items.map(n=>`<article class="recent-note"><div class="body" data-edit="notes" data-id="${esc(n.id)}">${esc(n.text).slice(0,150).replace(/\n/g,'<br>')}</div><small class="mut">${when(n.created)}</small></article>`).join('') + `<button class="text-button" data-go="notes">查看全部筆記 →</button>`, '尚無筆記');
+      })()
     };
     const order = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
-    return `<div class="dashboard-tools"><button data-act="dashboardSettings">自訂首頁</button></div>` + order.filter(k => widgets[k] !== undefined).map(k => widgets[k]).join('');
+    const sizes = db.dashboardSizes || {};
+    return `<div class="dashboard-tools"><button data-act="dashboardSettings">自訂首頁與排列</button><button data-act="quickCapture">＋ 快速記錄</button></div>` +
+      order.filter(k => widgets[k] !== undefined).map(k => `<div class="dashboard-widget size-${sizes[k] === 'compact' ? 'compact' : 'standard'}" data-widget="${k}">${widgets[k]}</div>`).join('');
   },
   tasks() {
     const open = db.tasks.filter(t => !t.done).sort(byDue);
@@ -912,7 +1002,9 @@ const VIEWS = {
     return capture() + `<input id="search" type="search" placeholder="搜尋筆記" aria-label="搜尋筆記" value="${esc(query)}"><div id="notes">${noteList()}</div>`;
   },
   more() {
-    return section('備份與匯出', `<p class="mut">資料以 AES-256-GCM 加密儲存在本機。匯出檔亦為加密備份；清除網站資料前請先匯出。上次匯出：${esc(db.lastBackup) || '從未'}</p>
+    return section('安全與解鎖', `<p class="mut">日常使用 6 位數 PIN 快速解鎖。Owner Master Password 仍是主要憑證；Recovery Key 用於緊急恢復。</p>
+      <div class="row"><button class="primary" data-act="changePin">設定／更改 PIN</button></div>`)
+      + section('備份與匯出', `<p class="mut">資料以 AES-256-GCM 加密儲存在本機。匯出檔亦為加密備份；清除網站資料前請先匯出。上次匯出：${esc(db.lastBackup) || '從未'}</p>
       <div class="row"><button class="primary" data-act="backup">匯出加密備份</button><button data-act="restore">匯入備份</button></div>`)
       + section('自動加密備份', '<p class="mut">保留最近 14 份本機加密快照。</p><div id="auto-backups"><p class="mut">載入中…</p></div>');
   }
@@ -938,15 +1030,33 @@ async function refreshBackupList() {
 }
 
 function quickCaptureDialog() {
-  $('#form').innerHTML = `<h2>快速記錄</h2><p class="mut">選擇要新增的資料類型。</p>
-    <div class="quick-capture-options">
-      <button type="button" data-qcap="tasks"><strong>待辦事項</strong><span>需要完成的事情</span></button>
-      <button type="button" data-qcap="events"><strong>行程</strong><span>指定日期或時間的活動</span></button>
-      <button type="button" data-qcap="notes"><strong>筆記</strong><span>想法、資訊及臨時記錄</span></button>
-      <button type="button" data-qcap="health"><strong>健康紀錄</strong><span>體重、運動、睡眠或飲水</span></button>
-      <button type="button" data-qcap="documents"><strong>文件</strong><span>新增文件資料及附件</span></button>
-    </div><div class="actions"><button type="button" class="cancel">取消</button></div>`;
-  $('#form').onsubmit = null;
+  $('#form').innerHTML = `<h2>快速記錄</h2>
+    <p class="mut">直接輸入內容，選擇類型後即可儲存；也可以使用下方專用紀錄入口。</p>
+    <label>紀錄類型<select name="captureType" id="capture-type"><option value="notes">筆記</option><option value="tasks">待辦事項</option><option value="events">行程</option></select></label>
+    <label>內容<textarea name="captureText" id="capture-text" rows="3" placeholder="輸入想記下來的內容…" required></textarea></label>
+    <label id="capture-date-wrap">日期<input type="date" name="captureDate" value="${today()}"></label>
+    <label id="capture-time-wrap" hidden>開始時間（選填）<input type="time" name="captureTime"></label>
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary">儲存記錄</button></div>
+    <h3 class="quick-subtitle">其他快速紀錄</h3>
+    <div class="quick-capture-options compact-options">
+      <button type="button" data-qcap="health"><strong>健康紀錄</strong><span>體重、運動、睡眠、飲水</span></button>
+      <button type="button" data-qcap="documents"><strong>文件</strong><span>新增文件及附件</span></button>
+    </div>`;
+  $('#form').onsubmit = e => {
+    e.preventDefault();
+    const f = new FormData($('#form'));
+    const type=f.get('captureType'), text=String(f.get('captureText')||'').trim();
+    const date=String(f.get('captureDate')||today()), time=String(f.get('captureTime')||'');
+    if (!text) return;
+    if (type==='notes') db.notes.push({id:uid(),text,created:Date.now()});
+    else if (type==='tasks') db.tasks.push({id:uid(),done:false,title:text,due:date,repeat:''});
+    else db.events.push({id:uid(),title:text,startDate:date,endDate:date,startTime:time,endTime:'',category:'personal',repeat:'',repeatUntil:'',notes:''});
+    save(); $('#dlg').close(); tab=type==='notes'?'notes':type==='events'?'calendar':'today'; render();
+    toast(type==='notes'?'已快速儲存筆記':type==='tasks'?'已新增待辦':'已新增行程');
+  };
+  const typeEl=$('#capture-type'), dateWrap=$('#capture-date-wrap'), timeWrap=$('#capture-time-wrap');
+  const sync=()=>{ dateWrap.hidden=typeEl.value==='notes'; timeWrap.hidden=typeEl.value!=='events'; };
+  typeEl.onchange=sync; sync();
   $('#form .cancel').onclick = () => $('#dlg').close();
   $('#dlg').showModal();
 }
@@ -965,14 +1075,46 @@ function healthQuickDialog() {
 }
 
 function dashboardSettingsDialog() {
-  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要'],['documentAlerts','文件到期提醒']];
-  const active = new Set(Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard);
-  $('#form').innerHTML = `<h2>自訂首頁</h2><p class="mut">選擇要在「今日」頁面顯示的區塊。取消勾選不會刪除資料。</p>
-    ${choices.map(([id,label])=>`<label class="widget-choice"><input type="checkbox" name="widget" value="${id}" ${active.has(id)?'checked':''}>${label}</label>`).join('')}
+  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['upcomingEvents','未來 7 天行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要'],['documentAlerts','文件到期提醒'],['recentNotes','最近筆記']];
+  const existing = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
+  const order = [...existing.filter(k=>choices.some(c=>c[0]===k)), ...choices.map(c=>c[0]).filter(k=>!existing.includes(k))];
+  const active = new Set(existing);
+  const sizeValues = { ...(db.dashboardSizes || {}) };
+  const renderRows = () => order.map((id,i)=>{
+    const label=choices.find(c=>c[0]===id)[1];
+    return `<div class="widget-setting-row" data-widget-row="${id}">
+      <label class="widget-choice"><input type="checkbox" name="widget" value="${id}" ${active.has(id)?'checked':''}><span>${label}</span></label>
+      <div class="widget-row-tools">
+        <select aria-label="${label}顯示大小" data-widget-size="${id}"><option value="standard" ${sizeValues[id]!=='compact'?'selected':''}>標準</option><option value="compact" ${sizeValues[id]==='compact'?'selected':''}>緊湊</option></select>
+        <button type="button" data-widget-up="${id}" aria-label="上移" ${i===0?'disabled':''}>↑</button>
+        <button type="button" data-widget-down="${id}" aria-label="下移" ${i===order.length-1?'disabled':''}>↓</button>
+      </div>
+    </div>`;
+  }).join('');
+  const paint=()=>{ $('#widget-settings-list').innerHTML=renderRows(); };
+  $('#form').innerHTML = `<h2>自訂首頁</h2><p class="mut">選擇要顯示的 Widget，使用上下箭頭調整順序，也可設定顯示密度。取消勾選不會刪除資料。</p><div id="widget-settings-list">${renderRows()}</div>
     <div class="actions"><button type="button" class="cancel">取消</button><button class="primary">儲存設定</button></div>`;
-  $('#form').onsubmit = () => {
-    db.dashboard = [...new FormData($('#form')).getAll('widget')];
-    save(); render();
+  $('#form').onsubmit = e => {
+    e.preventDefault();
+    const rows=[...$('#widget-settings-list').querySelectorAll('[data-widget-row]')];
+    db.dashboard=rows.filter(r=>r.querySelector('input[name="widget"]').checked).map(r=>r.dataset.widgetRow);
+    db.dashboardSizes={...sizeValues,...Object.fromEntries(rows.map(r=>[r.dataset.widgetRow,r.querySelector('[data-widget-size]').value]))};
+    save(); $('#dlg').close(); render();
+  };
+  $('#widget-settings-list').onclick = e => {
+    const up=e.target.closest('[data-widget-up]'), down=e.target.closest('[data-widget-down]');
+    if (!up && !down) return;
+    const id=(up||down).dataset.widgetUp || (up||down).dataset.widgetDown;
+    const index=order.indexOf(id), next=index+(up?-1:1);
+    if(next<0||next>=order.length) return;
+    [order[index],order[next]]=[order[next],order[index]];
+    paint();
+  };
+  $('#widget-settings-list').onchange = e => {
+    const checkbox=e.target.closest('input[name="widget"]');
+    const size=e.target.closest('[data-widget-size]');
+    if(checkbox) { if(checkbox.checked) active.add(checkbox.value); else active.delete(checkbox.value); }
+    if(size) sizeValues[size.dataset.widgetSize]=size.value;
   };
   $('#form .cancel').onclick = () => $('#dlg').close();
   $('#dlg').showModal();
@@ -998,6 +1140,26 @@ function download(name, text, type) {
 }
 const ACTIONS = {
   dashboardSettings() { dashboardSettingsDialog(); },
+  quickCapture() { quickCaptureDialog(); },
+  changePin() {
+    $('#form').innerHTML = `<h2>設定／更改 PIN</h2>
+      <p class="mut">請先驗證 Owner Master Password，再設定新的 6 位數 PIN。PIN 僅作為本機快速解鎖憑證。</p>
+      <label>Owner Master Password<input name="masterPassword" type="password" autocomplete="current-password" minlength="12" required></label>
+      <label>新的 6 位數 PIN<input name="newPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" minlength="6" autocomplete="new-password" required></label>
+      <label>確認 PIN<input name="confirmPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" minlength="6" autocomplete="new-password" required></label>
+      <div class="actions"><button type="button" class="cancel">取消</button><button class="primary">儲存 PIN</button></div>`;
+    $('#form').onsubmit = async e => {
+      e.preventDefault(); const f=new FormData(e.currentTarget);
+      const master=String(f.get('masterPassword')||''), pin=String(f.get('newPin')||''), confirmPin=String(f.get('confirmPin')||'');
+      try {
+        await unwrapDataKey(vaultMeta.passwordWrap, master);
+        if(!/^\d{6}$/.test(pin)) throw new Error('PIN 必須是 6 位數字。');
+        if(pin!==confirmPin) throw new Error('兩次輸入的 PIN 不一致。');
+        await createPinWrap(pin); $('#dlg').close(); toast('PIN 已更新');
+      } catch(err) { alert(err instanceof DOMException ? 'Owner Master Password 不正確。' : err.message); }
+    };
+    $('#form .cancel').onclick=()=>$('#dlg').close(); $('#dlg').showModal();
+  },
   addNote() {
     const text = $('#draft').value.trim();
     if (!text) return $('#draft').focus();
@@ -1008,7 +1170,8 @@ const ACTIONS = {
     db.lastBackup = today();
     await save();
     const payload = await encryptPayload(db);
-    const envelope = { format:'personal-workspace-encrypted-backup', version:1, meta:vaultMeta, payload, exportedAt:new Date().toISOString() };
+    const backupMeta = { version:vaultMeta.version, kdf:vaultMeta.kdf, iterations:vaultMeta.iterations, cipher:vaultMeta.cipher, passwordWrap:vaultMeta.passwordWrap, recoveryWrap:vaultMeta.recoveryWrap, createdAt:vaultMeta.createdAt };
+    const envelope = { format:'personal-workspace-encrypted-backup', version:1, meta:backupMeta, payload, exportedAt:new Date().toISOString() };
     download(`personal-workspace-encrypted-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
     render();
   },
@@ -1020,7 +1183,7 @@ const ACTIONS = {
         const data = JSON.parse(await input.files[0].text());
         let restored;
         if (data.format === 'personal-workspace-encrypted-backup' && data.version === 1 && data.meta && data.payload) {
-          const secret = prompt('請輸入建立這份備份時使用的 Owner 密碼或 Recovery Key：');
+          const secret = prompt('請輸入建立這份備份時使用的 Owner Master Password 或 Recovery Key：');
           if (!secret) return;
           let backupKey;
           try { backupKey = await unwrapDataKey(data.meta.passwordWrap, secret); }

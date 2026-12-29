@@ -53,3 +53,42 @@ This release is built on the previously accepted Personal Workspace Secure Stora
 - Browser/PWA lifecycle events are not perfectly reliable across all mobile operating systems. The implementation uses `visibilitychange`, `pagehide`, and timestamp checks rather than assuming a guaranteed app-close event.
 - Session restoration is limited to the same browser tab/session. Opening the PWA in a separate new tab/session requires the Owner password.
 - As with any unlocked web app, same-origin injected scripts or untrusted extensions running in the browser profile could access data available to the active session.
+
+
+## Quick Capture V2.0
+- One-step text capture for Note, Task, and Event records.
+- Task and Event quick entries support a date; Event also supports an optional start time.
+- Quick Capture includes direct shortcuts to the existing Health record selector and Document Vault form.
+- New records use the same encrypted application database and are included in encrypted backups.
+
+## Dashboard V2.0
+- Added optional Upcoming 7 Days Events and Recent Notes widgets.
+- Widget visibility can be configured independently.
+- Widget order can be changed with accessible up/down controls.
+- Each widget supports Standard or Compact display density.
+- Existing dashboard settings are preserved; newly added widgets are available but are not automatically forced on for existing users.
+- Widget preferences are stored in the encrypted application data.
+
+
+## Owner PIN Unlock V1.0
+- Added a six-digit numeric keypad for daily local unlock.
+- Existing Owner Master Password remains the primary credential and remains available as a fallback.
+- Recovery Key remains available for emergency recovery.
+- PIN is used to derive a PBKDF2-SHA-256 wrapping key (600,000 iterations) that protects the existing random AES-256-GCM data key. The application data encryption key and encrypted payload format are unchanged.
+- PIN setup is offered after first-time vault creation/recovery or after an existing vault is first unlocked with its Owner Master Password. The owner can defer setup and continue using the Master Password.
+- PIN can be changed from More → Security & Unlock after verifying the current Owner Master Password.
+- Device-specific PIN wrapping credentials are intentionally excluded from exported encrypted backup metadata. Restoring a backup uses the Owner Master Password or Recovery Key; a PIN can then be configured on that device.
+- The PIN is a convenience unlock credential, not a replacement for a strong Master Password. A six-digit PIN has limited entropy; PBKDF2 slows guessing but cannot eliminate offline guessing if an attacker obtains the local vault metadata. Protect the device and browser profile, and keep the Recovery Key separately.
+- Existing encrypted data, Recovery Key wrapping, Session Unlock timeouts, and encrypted JSON backup payloads remain compatible.
+- Service Worker cache name: `workbench-v11-owner-pin`.
+
+## PIN release verification
+1. Existing vault: unlock once with Owner Master Password and configure a PIN.
+2. New vault: create Master Password, save Recovery Key, then configure a PIN.
+3. Lock and unlock using the numeric keypad, including a PIN with leading zeroes.
+4. Enter an incorrect PIN and confirm that no application data is shown.
+5. Use Owner Master Password fallback and Recovery Key recovery.
+6. Change PIN from More → Security & Unlock; verify old PIN fails and new PIN works.
+7. Export encrypted backup and confirm the backup metadata does not contain a PIN wrapping credential.
+8. Restore backup using Master Password or Recovery Key, then configure a local PIN if desired.
+9. Verify refresh-safe session restore, 5-minute background lock, 15-minute idle lock, manual lock, and all existing modules.
