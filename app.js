@@ -1,8 +1,8 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], dashboard: ['backup','capture','tasks','events','habits','dates','healthSummary'], draft: '', lastBackup: '' });
-const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords'];
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], dashboard: ['backup','capture','tasks','events','habits','dates','healthSummary','documentAlerts'], draft: '', lastBackup: '' });
+const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords', 'documents'];
 
 
 // Secure local vault: IndexedDB stores only encrypted application data.
@@ -10,6 +10,15 @@ const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRe
 const VAULT_DB = 'personal-workspace-vault';
 const VAULT_VERSION = 1;
 const PBKDF2_ITERATIONS = 600000;
+// Session Unlock policy: refresh-safe within the current browser tab/session.
+const SESSION_KEY = 'pw_session_data_key';
+const SESSION_META_KEY = 'pw_session_meta';
+const SESSION_ACTIVITY_KEY = 'pw_session_last_activity';
+const SESSION_BACKGROUND_KEY = 'pw_session_background_at';
+const BACKGROUND_LOCK_MS = 5 * 60 * 1000;
+const IDLE_LOCK_MS = 15 * 60 * 1000;
+let sessionTimer = null;
+let sessionListenersInstalled = false;
 let db = EMPTY();
 let tab = 'today';
 let dataKey = null;
@@ -133,7 +142,11 @@ function showRecoveryScreen(gate, recovery) {
     <button id="finish-vault" class="primary" disabled>完成並進入工作臺</button></div>`;
   $('#copy-recovery').onclick = async () => { try { await navigator.clipboard.writeText(recovery); toast('已複製'); } catch { alert('無法自動複製，請手動選取 Recovery Key。'); } };
   $('#recovery-saved').onchange = e => $('#finish-vault').disabled = !e.target.checked;
-  $('#finish-vault').onclick = () => { sessionStorage.removeItem('pw_pending_recovery'); gate.remove(); revealApp(); };
+  $('#finish-vault').onclick = async () => {
+    sessionStorage.removeItem('pw_pending_recovery');
+    try { await persistSessionUnlock(); } catch (err) { console.warn('Session restore unavailable:', err); }
+    gate.remove(); revealApp(); startSessionMonitor();
+  };
 }
 function showGate(mode, message = '') {
   document.querySelectorAll('body > header, body > main, body > nav, body > #fab, body > #toast').forEach(x => x.hidden = true);
@@ -191,7 +204,8 @@ function showGate(mode, message = '') {
       }
       const pendingRecovery = sessionStorage.getItem('pw_pending_recovery');
       if (pendingRecovery) { showRecoveryScreen(gate, pendingRecovery); return; }
-      gate.remove(); revealApp();
+      await persistSessionUnlock();
+      gate.remove(); revealApp(); startSessionMonitor();
     } catch (err) {
       dataKey=null;
       showGate(mode, err instanceof DOMException ? '密碼或 Recovery Key 不正確，或資料驗證失敗。' : err.message);
@@ -225,13 +239,107 @@ async function save() {
   }).catch(err => { console.error(err); alert('加密儲存失敗。請勿關閉或清除網站資料，並立即匯出可用備份。'); });
   return saveQueue;
 }
+function clearSessionUnlock() {
+  for (const key of [SESSION_KEY, SESSION_META_KEY, SESSION_ACTIVITY_KEY, SESSION_BACKGROUND_KEY]) {
+    try { sessionStorage.removeItem(key); } catch {}
+  }
+}
+async function persistSessionUnlock() {
+  if (!dataKey || !vaultMeta) return;
+  const raw = await crypto.subtle.exportKey('raw', dataKey);
+  sessionStorage.setItem(SESSION_KEY, bytesToB64(raw));
+  sessionStorage.setItem(SESSION_META_KEY, String(vaultMeta.createdAt || ''));
+  sessionStorage.setItem(SESSION_ACTIVITY_KEY, String(Date.now()));
+  sessionStorage.removeItem(SESSION_BACKGROUND_KEY);
+}
+function sessionExpired() {
+  const now = Date.now();
+  const lastActivity = Number(sessionStorage.getItem(SESSION_ACTIVITY_KEY) || 0);
+  const backgroundAt = Number(sessionStorage.getItem(SESSION_BACKGROUND_KEY) || 0);
+  if (!lastActivity || now - lastActivity >= IDLE_LOCK_MS) return true;
+  if (backgroundAt && now - backgroundAt >= BACKGROUND_LOCK_MS) return true;
+  return false;
+}
+function stopSessionMonitor() {
+  if (sessionTimer) clearInterval(sessionTimer);
+  sessionTimer = null;
+}
+function lockVault(message = '工作階段已鎖定，請輸入 Owner 密碼。') {
+  stopSessionMonitor();
+  clearSessionUnlock();
+  try { document.getElementById('dlg')?.close(); } catch {}
+  dataKey = null;
+  db = EMPTY();
+  showGate('unlock', message);
+}
+function startSessionMonitor() {
+  stopSessionMonitor();
+  if (!sessionListenersInstalled) {
+    const markActivity = () => {
+      if (!dataKey) return;
+      try { sessionStorage.setItem(SESSION_ACTIVITY_KEY, String(Date.now())); } catch {}
+    };
+    ['pointerdown','keydown','touchstart','wheel','scroll'].forEach(type => {
+      document.addEventListener(type, markActivity, { passive:true });
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!dataKey) return;
+      if (document.hidden) {
+        try { sessionStorage.setItem(SESSION_BACKGROUND_KEY, String(Date.now())); } catch {}
+      } else {
+        if (sessionExpired()) lockVault('App 在背景超過 5 分鐘或閒置超過 15 分鐘，已自動鎖定。');
+        else {
+          try { sessionStorage.removeItem(SESSION_BACKGROUND_KEY); } catch {}
+          render();
+        }
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (dataKey) {
+        try { sessionStorage.setItem(SESSION_BACKGROUND_KEY, String(Date.now())); } catch {}
+      }
+    });
+    sessionListenersInstalled = true;
+  }
+  sessionTimer = setInterval(() => {
+    if (!dataKey) return;
+    if (sessionExpired()) lockVault('已閒置超過 15 分鐘，工作臺已自動鎖定。');
+  }, 10000);
+}
+async function restoreSessionUnlock() {
+  const encoded = sessionStorage.getItem(SESSION_KEY);
+  const metaStamp = sessionStorage.getItem(SESSION_META_KEY);
+  if (!encoded || metaStamp !== String(vaultMeta?.createdAt || '') || sessionExpired()) {
+    clearSessionUnlock();
+    return false;
+  }
+  try {
+    const raw = b64ToBytes(encoded);
+    dataKey = await crypto.subtle.importKey('raw', raw, { name:'AES-GCM' }, true, ['encrypt','decrypt']);
+    db = { ...EMPTY(), ...(await decryptPayload(await idbGet('records','data'), dataKey)) };
+    // A refresh is not a new background session; clear the pagehide marker after validating.
+    sessionStorage.removeItem(SESSION_BACKGROUND_KEY);
+    document.getElementById('vault-gate')?.remove();
+    revealApp();
+    startSessionMonitor();
+    return true;
+  } catch (err) {
+    dataKey = null;
+    db = EMPTY();
+    clearSessionUnlock();
+    return false;
+  }
+}
 async function bootVault() {
   try {
     if (!crypto?.subtle || !indexedDB) throw new Error('此瀏覽器不支援必要的安全儲存功能。請使用 HTTPS 的最新版瀏覽器。');
     vaultDB = await openVaultDB();
     vaultMeta = await idbGet('records','meta');
     if (!vaultMeta) showGate('setup');
-    else showGate('unlock');
+    else {
+      showGate('unlock', '正在檢查目前的解鎖工作階段…');
+      if (!(await restoreSessionUnlock())) showGate('unlock');
+    }
   } catch (err) {
     showGate('blocked', err.message + ' 資料未被修改。');
   }
@@ -498,11 +606,12 @@ function eventEntries(day) {
   const events = db.events.filter(e => eventOccursOn(e, day)).map(e => ({ kind: 'event', id: e.id, title: e.title, time: e.startTime || '', category: e.category || 'personal', repeat: e.repeat }));
   const tasks = db.tasks.filter(t => !t.done && t.due === day).map(t => ({ kind: 'task', id: t.id, title: t.title, time: t.time || '', repeat: t.repeat }));
   const dates = db.dates.filter(x => dateOccursOn(x, day)).map(x => ({ kind: 'date', id: x.id, title: x.title, time: '', repeat: x.repeat }));
-  return [...events, ...tasks, ...dates].sort((a,b) => (a.time || '99:99').localeCompare(b.time || '99:99'));
+  const documents = (db.documents || []).filter(x => x.expiryDate === day).map(x => ({ kind: 'document', id: x.id, title: `文件到期：${x.name}`, time: '', repeat: '' }));
+  return [...events, ...tasks, ...dates, ...documents].sort((a,b) => (a.time || '99:99').localeCompare(b.time || '99:99'));
 }
 function calendarEntryCard(x) {
   const label = x.time ? x.time + ' · ' : '全天 · ';
-  const cat = x.kind === 'task' ? '待辦' : x.kind === 'date' ? '重要日期' : ({personal:'個人',appointment:'預約',exercise:'運動',travel:'旅行',other:'其他'}[x.category] || '行程');
+  const cat = x.kind === 'task' ? '待辦' : x.kind === 'date' ? '重要日期' : x.kind === 'document' ? '文件到期' : ({personal:'個人',appointment:'預約',exercise:'運動',travel:'旅行',other:'其他'}[x.category] || '行程');
   return `<article class="calendar-entry ${x.kind}"><button class="entry-main" data-open-entry="${x.kind}" data-id="${esc(x.id)}"><span class="entry-time">${esc(label)}</span><span class="entry-title">${esc(x.title)}</span><span class="entry-type">${cat}${x.repeat ? ' · 重複' : ''}</span></button></article>`;
 }
 function calendarView() {
@@ -533,6 +642,75 @@ function shiftCalendar(amount) {
 
 
 /* ---------- Health & Fitness ---------- */
+/* ---------- Document Vault ---------- */
+const DOC_CATEGORIES = { personal:'個人文件', identity:'身分證件', vehicle:'駕駛及車輛', insurance:'保險', education:'學歷證書', employment:'工作文件', financial:'財務文件', medical:'醫療文件', travel:'旅行文件', other:'其他' };
+let documentQuery = '';
+let documentCategory = 'all';
+const docDateText = s => s ? new Date(`${s}T00:00:00`).toLocaleDateString('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit'}) : '未設定';
+function documentAlerts() {
+  return (db.documents || []).filter(d => d.expiryDate && diffDays(d.expiryDate) <= Number(d.remindDays ?? 30))
+    .sort((a,b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
+}
+function documentDialog(id='') {
+  const item = (db.documents || []).find(x=>x.id===id);
+  const v = item || { category:'personal', remindDays:'30', issueDate:'', expiryDate:'', versions:[] };
+  $('#form').innerHTML = `<h2>${item?'編輯':'新增'}文件</h2>
+    <label>文件名稱<input name="name" required maxlength="100" value="${esc(v.name||'')}" placeholder="例如：汽車保險證書"></label>
+    <label>文件分類<select name="category">${Object.entries(DOC_CATEGORIES).map(([k,l])=>`<option value="${k}" ${v.category===k?'selected':''}>${l}</option>`).join('')}</select></label>
+    <label>發出機構／單位<input name="issuer" maxlength="100" value="${esc(v.issuer||'')}"></label>
+    <label>文件編號／參考編號<input name="reference" maxlength="100" value="${esc(v.reference||'')}"></label>
+    <div class="doc-date-grid"><label>發出日期<input name="issueDate" type="date" value="${esc(v.issueDate||'')}"></label><label>到期日期<input name="expiryDate" type="date" value="${esc(v.expiryDate||'')}"></label></div>
+    <label>到期提醒<select name="remindDays">${[['30','提前 30 天'],['14','提前 14 天'],['7','提前 7 天'],['3','提前 3 天'],['0','到期當天']].map(([k,l])=>`<option value="${k}" ${String(v.remindDays??30)===k?'selected':''}>${l}</option>`).join('')}</select></label>
+    <label>備註<textarea name="notes" rows="3" maxlength="1500">${esc(v.notes||'')}</textarea></label>
+    <label>附件（PDF 或圖片，單檔最多 8 MB）<input id="doc-file" name="file" type="file" accept="application/pdf,image/*"><small class="mut">${v.attachmentName?`目前附件：${esc(v.attachmentName)}`:'尚未附加文件'}</small></label>
+    ${item?.attachmentData ? `<button type="button" class="doc-download" data-doc-download="${esc(item.id)}">下載目前附件：${esc(item.attachmentName)}</button>`:''}
+    ${item && item.versions?.length ? `<div class="doc-version-list"><p class="mut">舊附件版本（最多保留 3 個）</p>${item.versions.map((v,i)=>`<button type="button" data-doc-version="${esc(item.id)}" data-version-index="${i}">下載 ${esc(v.name||`舊版本 ${i+1}`)} · ${esc((v.savedAt||'').slice(0,10))}</button>`).join('')}</div>`:''}
+    <div class="actions">${item?'<button type="button" class="del">刪除</button>':''}<button type="button" class="cancel">取消</button><button class="primary">儲存</button></div>`;
+  $('#form').onsubmit = async e => {
+    e.preventDefault();
+    const f = $('#form'), data = Object.fromEntries(new FormData(f));
+    const file = f.elements.file.files?.[0];
+    if (data.issueDate && data.expiryDate && data.expiryDate < data.issueDate) { alert('到期日期不能早於發出日期。'); return; }
+    let attachment = item ? { attachmentName:item.attachmentName||'', attachmentType:item.attachmentType||'', attachmentData:item.attachmentData||'', attachmentSize:item.attachmentSize||0, versions:[...(item.versions||[])] } : { attachmentName:'', attachmentType:'', attachmentData:'', attachmentSize:0, versions:[] };
+    if (file) {
+      if (!(file.type === 'application/pdf' || ['image/jpeg','image/png','image/webp','image/gif','image/heic','image/heif'].includes(file.type))) { alert('只支援 PDF、JPG、PNG、WebP、GIF 或 HEIC 圖片附件。'); return; }
+      if (file.size > 8*1024*1024) { alert('單一附件不可超過 8 MB。'); return; }
+      if (attachment.attachmentData) attachment.versions.unshift({ name:attachment.attachmentName, type:attachment.attachmentType, data:attachment.attachmentData, size:attachment.attachmentSize, savedAt:new Date().toISOString() });
+      attachment.versions = attachment.versions.slice(0,3);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      attachment.attachmentName = file.name; attachment.attachmentType = file.type;
+      attachment.attachmentData = bytesToB64(bytes); attachment.attachmentSize = file.size;
+    }
+    const record = { ...(item||{}), id:item?.id||uid(), name:data.name.trim(), category:data.category, issuer:data.issuer.trim(), reference:data.reference.trim(), issueDate:data.issueDate, expiryDate:data.expiryDate, remindDays:Number(data.remindDays), notes:data.notes.trim(), ...attachment, updatedAt:new Date().toISOString(), createdAt:item?.createdAt||new Date().toISOString() };
+    if (item) Object.assign(item,record); else db.documents.push(record);
+    await save(); $('#dlg').close(); render(); toast('文件資料已加密儲存');
+  };
+  $('#form .cancel').onclick=()=>$('#dlg').close();
+  if(item) $('#form .del').onclick=async()=>{ if(!confirm('確定刪除此文件及其附件版本？'))return; db.documents=db.documents.filter(x=>x.id!==id); await save(); $('#dlg').close(); render(); toast('文件已刪除'); };
+  $('#dlg').showModal();
+}
+function documentDownload(id, version=-1) {
+  const d=(db.documents||[]).find(x=>x.id===id); if(!d)return;
+  const a=version<0?{name:d.attachmentName,type:d.attachmentType,data:d.attachmentData}:d.versions?.[version];
+  if(!a?.data)return toast('這份文件沒有附件');
+  const blob=new Blob([b64ToBytes(a.data)],{type:a.type||'application/octet-stream'}), url=URL.createObjectURL(blob), link=document.createElement('a');
+  link.href=url; link.download=a.name||d.name; document.body.appendChild(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+function documentCard(d) {
+  const expiry=d.expiryDate?`到期：${docDateText(d.expiryDate)}${diffDays(d.expiryDate)<0?' · 已過期':''}`:'沒有設定到期日';
+  return `<article class="doc-card"><button class="doc-main" data-doc-edit="${esc(d.id)}"><span class="doc-icon">${d.attachmentType==='application/pdf'?'PDF':'FILE'}</span><span class="doc-info"><strong>${esc(d.name)}</strong><small>${esc(DOC_CATEGORIES[d.category]||'其他')} · ${esc(expiry)}</small><small>${d.attachmentName?'已附加：'+esc(d.attachmentName):'沒有附件'}${d.issuer?' · '+esc(d.issuer):''}</small></span><span class="health-chevron">›</span></button>${d.attachmentData?`<button class="doc-download" data-doc-download="${esc(d.id)}">下載附件</button>`:''}</article>`;
+}
+function documentsView() {
+  const docs=(db.documents||[]).filter(d=>(documentCategory==='all'||d.category===documentCategory)&&(!documentQuery||`${d.name} ${d.issuer||''} ${d.reference||''} ${d.notes||''}`.toLowerCase().includes(documentQuery.toLowerCase()))).sort((a,b)=>(a.expiryDate||'9999').localeCompare(b.expiryDate||'9999'));
+  const alerts=documentAlerts();
+  return `<div class="vault-summary"><strong>${(db.documents||[]).length} 份文件</strong><span>${alerts.length} 份需要留意到期日</span></div>
+    ${alerts.length?`<section class="doc-alerts"><h2>到期提醒</h2>${alerts.slice(0,5).map(d=>`<button data-doc-edit="${esc(d.id)}"><strong>${esc(d.name)}</strong><small>${diffDays(d.expiryDate)<0?'已過期 '+Math.abs(diffDays(d.expiryDate))+' 天':diffDays(d.expiryDate)===0?'今天到期':`${diffDays(d.expiryDate)} 天後到期`}</small></button>`).join('')}</section>`:''}
+    <input id="doc-search" type="search" placeholder="搜尋文件名稱、機構或備註" value="${esc(documentQuery)}" aria-label="搜尋文件">
+    <label class="doc-filter">文件分類<select id="doc-category"><option value="all">全部分類</option>${Object.entries(DOC_CATEGORIES).map(([k,l])=>`<option value="${k}" ${documentCategory===k?'selected':''}>${l}</option>`).join('')}</select></label>
+    <div class="doc-list">${docs.length?docs.map(documentCard).join(''):'<p class="empty">目前沒有符合條件的文件。點擊右下角 ＋ 新增。</p>'}</div>
+    <p class="health-footnote">文件及附件會隨整個保險庫加密儲存。單檔附件上限 8 MB；請定期匯出加密備份。此模組不會自動上傳雲端。</p>`;
+}
+
 const healthTypeLabel = { weight:'體重／身體數據', workout:'運動', sleep:'睡眠', water:'飲水' };
 const healthActivityLabel = { football:'足球', running:'跑步', walking:'步行', strength:'重量訓練', cycling:'單車', swimming:'游泳', other:'其他' };
 function healthRecords(type) {
@@ -696,6 +874,7 @@ function listCard(l) {
 const VIEWS = {
   calendar() { return calendarView(); },
   health() { return healthView(); },
+  vault() { return documentsView(); },
   today() {
     const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDue);
     const near = db.dates.filter(isNear).sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
@@ -709,7 +888,8 @@ const VIEWS = {
       habits: section('習慣打卡', db.habits.map(habitCard).join(''), '到「生活」頁新增習慣'),
       dates: section('快到的日期', near.map(dateCard).join(''), '沒有'),
       healthSummary: (() => { const s=healthSummaryData(); return section('健康摘要',
-        `<div class="health-mini-grid"><div><small>最近體重</small><strong>${s.latestWeight?`${s.latestWeight.weight} kg`:'—'}</strong></div><div><small>本週運動</small><strong>${s.workoutMinutes} 分鐘</strong></div><div><small>今日飲水</small><strong>${s.water.toLocaleString()} ml</strong></div></div><button class="text-button" data-go="health">查看健康紀錄 →</button>`, '尚無健康資料'); })()
+        `<div class="health-mini-grid"><div><small>最近體重</small><strong>${s.latestWeight?`${s.latestWeight.weight} kg`:'—'}</strong></div><div><small>本週運動</small><strong>${s.workoutMinutes} 分鐘</strong></div><div><small>今日飲水</small><strong>${s.water.toLocaleString()} ml</strong></div></div><button class="text-button" data-go="health">查看健康紀錄 →</button>`, '尚無健康資料'); })(),
+      documentAlerts: (() => { const a=documentAlerts(); return section('文件到期提醒', a.slice(0,4).map(d=>`<button class="doc-alert-row" data-doc-edit="${esc(d.id)}"><strong>${esc(d.name)}</strong><small>${diffDays(d.expiryDate)<0?'已過期':diffDays(d.expiryDate)===0?'今天到期':`${diffDays(d.expiryDate)} 天後到期`}</small></button>`).join('') + `<button class="text-button" data-go="vault">開啟文件保險庫 →</button>`, '沒有即將到期的文件'); })()
     };
     const order = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
     return `<div class="dashboard-tools"><button data-act="dashboardSettings">自訂首頁</button></div>` + order.filter(k => widgets[k] !== undefined).map(k => widgets[k]).join('');
@@ -764,6 +944,7 @@ function quickCaptureDialog() {
       <button type="button" data-qcap="events"><strong>行程</strong><span>指定日期或時間的活動</span></button>
       <button type="button" data-qcap="notes"><strong>筆記</strong><span>想法、資訊及臨時記錄</span></button>
       <button type="button" data-qcap="health"><strong>健康紀錄</strong><span>體重、運動、睡眠或飲水</span></button>
+      <button type="button" data-qcap="documents"><strong>文件</strong><span>新增文件資料及附件</span></button>
     </div><div class="actions"><button type="button" class="cancel">取消</button></div>`;
   $('#form').onsubmit = null;
   $('#form .cancel').onclick = () => $('#dlg').close();
@@ -784,7 +965,7 @@ function healthQuickDialog() {
 }
 
 function dashboardSettingsDialog() {
-  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要']];
+  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要'],['documentAlerts','文件到期提醒']];
   const active = new Set(Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard);
   $('#form').innerHTML = `<h2>自訂首頁</h2><p class="mut">選擇要在「今日」頁面顯示的區塊。取消勾選不會刪除資料。</p>
     ${choices.map(([id,label])=>`<label class="widget-choice"><input type="checkbox" name="widget" value="${id}" ${active.has(id)?'checked':''}>${label}</label>`).join('')}
@@ -797,7 +978,7 @@ function dashboardSettingsDialog() {
   $('#dlg').showModal();
 }
 
-const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康', more: '備份' };
+const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康', vault: '文件保險庫', more: '備份' };
 const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   $('#title').textContent = TITLES[tab];
@@ -852,12 +1033,13 @@ const ACTIONS = {
         const okList = a => Array.isArray(a) && a.every(x => x && typeof x.id === 'string');
         if (!okList(restored.tasks) || !okList(restored.notes) || !LISTS.every(k => restored[k] === undefined || okList(restored[k]))) throw 0;
         if (!(restored.events || []).every(e => typeof e.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate))) throw 0;
+        if (!(restored.documents || []).every(d => typeof d.name==='string' && d.name.length<=100 && (!d.expiryDate || /^\d{4}-\d{2}-\d{2}$/.test(d.expiryDate)) && (!d.attachmentData || typeof d.attachmentData==='string') && (!d.versions || Array.isArray(d.versions)))) throw 0;
         if (!(restored.healthRecords || []).every(r => ['weight','workout','sleep','water'].includes(r.type) && /^\d{4}-\d{2}-\d{2}$/.test(r.date)
           && (r.type !== 'weight' || Number.isFinite(Number(r.weight)))
           && (r.type !== 'workout' || Number.isFinite(Number(r.duration)))
           && (r.type !== 'sleep' || Number.isFinite(Number(r.hours)))
           && (r.type !== 'water' || Number.isFinite(Number(r.amount))))) throw 0;
-        if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => ['backup','capture','tasks','events','habits','dates','healthSummary'].includes(x)))) throw 0;
+        if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => ['backup','capture','tasks','events','habits','dates','healthSummary','documentAlerts'].includes(x)))) throw 0;
         if (!(restored.lists || []).every(l => okList(l.items)) || !(restored.habits || []).every(h => Array.isArray(h.log))
           || !(restored.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) throw 0;
         if (!confirm('匯入會取代目前手機上的全部資料，確定？')) return;
@@ -870,12 +1052,18 @@ const ACTIONS = {
 };
 
 /* ---------- 事件 ---------- */
-const go = e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; render(); scrollTo(0, 0); } };
+const go = e => {
+  if (e.target.closest('[data-lock-now]')) { lockVault('你已手動鎖定個人工作臺。'); return; }
+  const b = e.target.closest('[data-tab]');
+  if (b) { tab = b.dataset.tab; render(); scrollTo(0, 0); }
+};
 $('#nav').onclick = go;
 $('header').onclick = go;
 $('#form').onclick = e => {
-  const b = e.target.closest('[data-qcap],[data-health-q]');
-  if (b?.dataset.qcap) { const type = b.dataset.qcap; $('#dlg').close(); if (type === 'health') healthQuickDialog(); else edit(type); }
+  const b = e.target.closest('[data-qcap],[data-health-q],[data-doc-download],[data-doc-version]');
+  if (b?.dataset.docDownload) documentDownload(b.dataset.docDownload);
+  else if (b?.dataset.docVersion) documentDownload(b.dataset.docVersion, Number(b.dataset.versionIndex));
+  else if (b?.dataset.qcap) { const type = b.dataset.qcap; $('#dlg').close(); if (type === 'health') healthQuickDialog(); else if (type === 'documents') documentDialog(); else edit(type); }
   else if (b?.dataset.healthQ) { const type=b.dataset.healthQ; $('#dlg').close(); healthAddDialog(type); }
 };
 $('#fab').onclick = () => quickCaptureDialog();
@@ -900,15 +1088,20 @@ $('#main').onsubmit = e => {
 $('#main').oninput = e => {
   if (e.target.id === 'draft') { db.draft = e.target.value; save(); }
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
+  if (e.target.id === 'doc-search') { documentQuery = e.target.value; const y=$('#doc-category')?.value||documentCategory; $('#main').innerHTML=documentsView(); const c=$('#doc-category'); if(c)c.value=y; const q=$('#doc-search'); q?.focus(); q?.setSelectionRange(q.value.length,q.value.length); }
 };
+$('#main').onchange = e => { if (e.target.id === 'doc-category') { documentCategory=e.target.value; $('#main').innerHTML=documentsView(); } };
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal],[data-cal-shift],[data-cal-mode],[data-cal-day],[data-open-entry],[data-health-add],[data-health-edit]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal],[data-cal-shift],[data-cal-mode],[data-cal-day],[data-open-entry],[data-health-add],[data-health-edit],[data-doc-edit],[data-doc-download],[data-doc-version]');
   if (!el) return;
   const d = el.dataset;
-  if (d.calShift) shiftCalendar(Number(d.calShift));
+  if (d.docEdit) documentDialog(d.docEdit);
+  else if (d.docDownload) documentDownload(d.docDownload);
+  else if (d.docVersion) documentDownload(d.docVersion, Number(d.versionIndex));
+  else if (d.calShift) shiftCalendar(Number(d.calShift));
   else if (d.calMode) { calendarMode = d.calMode; render(); }
   else if (d.calDay) { calendarSelected = d.calDay; calendarCursor = parse(d.calDay); render(); }
-  else if (d.openEntry) edit(({task:'tasks',event:'events',date:'dates'})[d.openEntry], d.id);
+  else if (d.openEntry) { if (d.openEntry==='document') documentDialog(d.id); else edit(({task:'tasks',event:'events',date:'dates'})[d.openEntry], d.id); }
   else if (d.healthAdd) healthAddDialog(d.healthAdd);
   else if (d.healthEdit) { const record=db.healthRecords.find(x=>x.id===d.healthEdit); if(record) healthAddDialog(record.type,record.id); }
   else if (d.cal) calendarDialog(d.cal);

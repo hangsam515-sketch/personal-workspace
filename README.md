@@ -1,80 +1,55 @@
-# 個人工作臺（PWA）
+# Personal Workspace — Document Vault V1.0
 
-待辦與例行事項、筆記、清單、重要日期、習慣打卡。可離線使用，不需伺服器或任何開發工具。
+This release is built on the previously accepted Personal Workspace Secure Storage V1.0 and Health & Fitness V1.0.
 
-## 部署到 GitHub Pages（用瀏覽器即可）
-1. 到 github.com 建立新的 repository（例如 `workbench`）。免費帳戶需選 **Public**。
-2. 按 **Add file → Upload files**，把解壓後的所有檔案拖進去（要放在最外層，不要多一層資料夾），按 **Commit changes**。
-3. **Settings → Pages** → Source 選 **Deploy from a branch** → `main`、`/ (root)` → **Save**。
-4. 等一兩分鐘，網址是 `https://<你的帳號>.github.io/workbench/`。
+## Included
+- Document Vault navigation and document list.
+- Categories: Personal, Identity, Vehicle, Insurance, Education, Employment, Financial, Medical, Travel, Other.
+- Document metadata: name, issuer, reference number, issue date, expiry date, reminder lead time, notes.
+- PDF and image attachments, maximum 8 MB per file.
+- Encrypted attachment storage inside the existing AES-256-GCM encrypted application payload.
+- Keep up to 3 previous attachment versions when replacing a file.
+- Search and category filtering.
+- Expiry alerts in Document Vault and optional Dashboard widget.
+- Document expiry dates appear in Calendar.
+- Quick Capture can create a document record.
+- Encrypted JSON export/import includes document metadata and attachments.
+- Existing tasks, notes, lists, dates, habits, events, calendar and health records retained.
 
-## 安裝到 Android
-用 Chrome 開啟上述網址 → 右上角 ⋮ → **安裝應用程式**（或「加到主畫面」）。
+## Storage and security notes
+- The application continues to use the existing Owner password and Recovery Key vault.
+- Document metadata and attachment bytes are encrypted together using the existing AES-GCM data key before being written to IndexedDB.
+- Attachments are stored as base64 inside the encrypted payload. Base64 increases storage size; keep individual files at or below 8 MB and avoid storing many large scans. Browser storage quotas vary by device and browser.
+- No files are uploaded to a cloud service.
+- The app provides attachment download. It does not currently provide an in-app PDF annotation or OCR feature.
+- Keep encrypted backups in a separate safe location. A local backup in the same browser profile is not protection against device loss.
 
-## 資料與私隱
-- 資料只存在手機瀏覽器內，不會上傳到 GitHub。Public repository 公開的只是程式碼。
-- **不要**把備份檔上傳到 repository。
-- 清除瀏覽器資料會刪掉紀錄，請定期按右上角的下載圖示匯出備份。
-- 換手機或電腦不會自動同步，用匯出／匯入搬移。
-- 同一個 `<帳號>.github.io` 下的其他網頁可以讀到這些資料，不要在同帳號放不信任的程式。
+## Deployment
+1. Export a fresh encrypted backup from the current working version.
+2. Replace the repository files with the contents of this ZIP.
+3. Deploy over HTTPS / GitHub Pages.
+4. Open the PWA, unlock with the existing Owner password, and verify existing data.
+5. Create a test document with a small PDF or image, set an expiry date, and verify download, Dashboard alert, Calendar entry, and encrypted backup/restore.
 
-## 限制
-- app 本身沒有推播通知。待辦事項可以「加到行事曆」，由手機行事曆提醒；之後的修改不會同步。
-- 重要日期只在打開 app 時顯示。
-
-## 更新
-重新上傳修改過的檔案即可，手機下次連網開啟時取得新版。
-
-## Calendar & Schedule（新增）
-- 新增獨立「行事曆」頁面，提供月、週、日及未來 30 天列表檢視。
-- 可新增、編輯及刪除行程；支援全天／指定時間、多日行程、分類及備註。
-- 行程支援不重複、每天、每週、每月及每年重複，可設定重複結束日期。
-- 現有待辦事項及「生活」中的重要日期會一併顯示在行事曆。
-- 點選日期可查看當日行程；行程與待辦可直接點選編輯。
-- 舊版資料及 JSON 備份相容；匯入舊備份時會自動補上空的行程資料。
-
-### Calendar 目前限制
-- 行程提醒尚未加入系統推播；目前行程只會在開啟 App 時顯示。
-- 行程尚未與 Google Calendar 雙向同步；目前舊有待辦事項的 Google Calendar／ICS 匯出功能保持不變。
-- 每週重複行程按開始日期的星期幾重複；尚未支援一個規則選多個星期幾。
-- 月曆及週曆目前以星期日作為每週第一天。
-
-## 版本更新
-- Calendar foundation：加入行程資料結構、月／週／日／列表檢視，以及與待辦和重要日期的整合。
-- 新增全頁面 Quick Capture 入口，可快速選擇新增待辦、行程或筆記。健康紀錄類型會在 Health 模組完成後接入。
-- Today 首頁新增自訂功能，可顯示／隱藏備份提醒、快速筆記、今日待辦、今日行程、習慣打卡及重要日期；隱藏區塊不會刪除原有資料。
-- Service Worker cache 更新至 `workbench-v7-health`，讓部署後的裝置取得新版資源。
+## Release notes
+- Service Worker cache name: `workbench-v8-document-vault`.
+- Existing encrypted vault database schema is unchanged; the new `documents` collection is stored inside the encrypted application payload. Existing records are preserved.
 
 
-## Secure Storage（新增）
-- Owner 首次開啟時需建立密碼（至少 12 個字元），之後每次開啟需解鎖。
-- 主資料庫遷移至 IndexedDB；應用資料以隨機 AES-256-GCM 資料金鑰加密。
-- Owner 密碼及 Recovery Key 分別透過 PBKDF2-HMAC-SHA-256（600,000 iterations）衍生金鑰，用來包裝資料金鑰。
-- Recovery Key 為高熵隨機密鑰，只在首次建立時顯示；請離線保存。遺失密碼及 Recovery Key 將無法復原資料。
-- 每日首次資料變更時建立一份加密快照，最多保留 14 份；可在「備份」頁面還原。
-- 手動匯出為加密 JSON 備份；匯入時需提供建立該備份時的 Owner 密碼或 Recovery Key。舊版明文 JSON 備份仍可作遷移匯入，匯入後會重新加密。
-- 成功遷移後會移除舊版 LocalStorage 主資料；若遷移前 JSON 格式損壞，會停止並保留原始內容，不會以空資料覆蓋。
+## Session Unlock V1.0
 
-### 安全及操作注意
-- 請只透過 HTTPS（例如 GitHub Pages）使用；不支援安全加密 API 的瀏覽器會拒絕啟動保險庫。
-- Owner 解鎖後，資料會在目前頁面記憶體中保持可用；本版本尚未加入閒置自動鎖定及跨分頁鎖定。
-- 加密保護本機儲存與備份，但不能防止裝置本身已遭入侵、惡意瀏覽器擴充功能，或同源惡意程式在解鎖期間讀取資料。
-- 本機 14 份自動快照與手動匯出不同：自動快照仍留在同一瀏覽器資料庫，不能代替存放在其他安全位置的加密備份。
-- 請勿把 Owner 密碼、Recovery Key 或備份檔放進公開 GitHub repository。
-
-
-## Health & Fitness（新增）
-- 新增「健康」頁面，支援體重／身體數據、運動、睡眠及飲水紀錄。
-- 體重紀錄可選填腰圍及體脂；運動可記錄活動類型、時長、距離及備註；睡眠可記錄時數及 1–5 品質評分；飲水可記錄每次毫升數並自動加總當日總量。
-- 健康頁面顯示最近體重、本週運動分鐘數、最近最多 7 筆睡眠平均及今日飲水總量。
-- 每筆健康紀錄可編輯或刪除；資料儲存在加密 IndexedDB 保險庫內，並納入加密備份及 14 份本機快照。
-- Quick Capture 新增「健康紀錄」入口，可再選擇體重、運動、睡眠或飲水。
-- Dashboard 新增可選的「健康摘要」Widget。
-- 舊版資料遷移時會自動建立空的健康紀錄集合；匯入備份時會驗證健康紀錄類型及日期。
-
-### Health 目前限制
-- 所有數據均需手動輸入；目前沒有 Apple Health、Google Fit 或穿戴裝置同步。
-- 不提供醫療診斷、治療建議或健康風險判斷。
-- 不會自動計算卡路里消耗或推算身體組成。
-- 飲水紀錄目前只統計每日總量，不設定個人飲水目標。
-- 目前沒有圖表分析及週／月報表，留待後續版本。
+- Refreshing the current PWA/browser tab restores the unlocked session without asking for the Owner password again.
+- App background timeout: 5 minutes.
+- Inactivity timeout: 15 minutes.
+- A manual Lock button is available in the app header.
+- The session data key is held in tab-scoped `sessionStorage` only while the session is active; it is cleared on lock or timeout.
+- Browsers do not expose a fully reliable "app closed" event. The app uses `pagehide`, `visibilitychange`, and elapsed-time checks. A closed/reopened app is expected to require unlock when its browser session is new or the 5-minute background threshold has elapsed.
+- For security, do not run untrusted scripts or browser extensions on the same origin/profile. Any active same-origin script can access data available to the current unlocked session.
+- Refreshing the same open PWA/browser tab restores the unlocked session without asking for the Owner password again.
+- Background timeout: 5 minutes, measured from `visibilitychange`/`pagehide`; the elapsed time is checked again when the app becomes visible or is reopened.
+- Inactivity timeout: 15 minutes without pointer, keyboard, touch, wheel, or scroll activity.
+- The app header includes a manual Lock control.
+- The session data key is kept in tab-scoped `sessionStorage` only for the active browser session and is removed when the vault locks or a timeout expires. The Owner password is never stored.
+- Browser/PWA lifecycle events are not perfectly reliable across all mobile operating systems. The implementation uses `visibilitychange`, `pagehide`, and timestamp checks rather than assuming a guaranteed app-close event.
+- Session restoration is limited to the same browser tab/session. Opening the PWA in a separate new tab/session requires the Owner password.
+- As with any unlocked web app, same-origin injected scripts or untrusted extensions running in the browser profile could access data available to the active session.
