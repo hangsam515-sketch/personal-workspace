@@ -1,5 +1,5 @@
-:root{--bg:#f5f6fa;--card:#fff;--fg:#171a26;--mut:#6b7185;--line:#e8eaf2;--acc:#4f46e5;--acc2:#7c3aed;--onacc:#fff;--soft:#eeedff;--bad:#c4271c;--warn:#95600a;--shadow:0 1px 2px #1718260a,0 6px 20px #1718260d}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1118;--card:#191c26;--fg:#eceef6;--mut:#9aa1b6;--line:#272b39;--acc:#8b85ff;--acc2:#a78bfa;--onacc:#0f1118;--soft:#25244a;--bad:#ff8a80;--warn:#f5c451;--shadow:none}}
+:root{color-scheme:dark;--bg:#0f1118;--card:#191c26;--fg:#eceef6;--mut:#9aa1b6;--line:#272b39;--acc:#8b85ff;--acc2:#a78bfa;--onacc:#0f1118;--soft:#25244a;--bad:#ff8a80;--warn:#f5c451;--shadow:none}
+:root[data-theme="light"]{color-scheme:light;--bg:#f5f6fa;--card:#fff;--fg:#171a26;--mut:#6b7185;--line:#e8eaf2;--acc:#4f46e5;--acc2:#7c3aed;--onacc:#fff;--soft:#eeedff;--bad:#c4271c;--warn:#95600a;--shadow:0 1px 2px #1718260a,0 6px 20px #1718260d}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,"Noto Sans TC",sans-serif}
@@ -28,7 +28,7 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .note footer button{border:0;background:none;color:var(--acc);font-size:13px;padding:8px}
 #search{margin:0 0 12px;border-radius:999px;background:var(--card);padding:10px 18px}
 #fab{position:fixed;right:18px;bottom:calc(86px + env(safe-area-inset-bottom));width:58px;height:58px;padding:0;border-radius:20px;font-size:28px;background:linear-gradient(135deg,var(--acc),var(--acc2));color:var(--onacc);border:0;box-shadow:0 8px 24px #4f46e555}
-nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(5,1fr);background:var(--card);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(6,1fr);background:var(--card);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 nav button{border:0;background:none;color:var(--mut);padding:2px 0;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav button svg{width:52px;height:30px;padding:4px 0;border-radius:999px}
 nav button.on{color:var(--acc);font-weight:700}nav button.on svg{background:var(--soft)}
@@ -54,3 +54,67 @@ h2 button{border:0;background:none;color:var(--acc);padding:6px 4px}
 a.button,.ics{display:block;width:100%;text-align:center;text-decoration:none;border-radius:12px;padding:11px;margin-bottom:8px}
 a.button.primary{background:var(--acc);color:var(--onacc);font-weight:600}
 .card .iconbtn{flex:none;color:var(--acc)}
+
+/* Calendar & Schedule */
+.calendar-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 12px}
+.calendar-toolbar strong{font-size:17px}
+.calendar-toolbar button{width:40px;height:40px;padding:0;font-size:25px;line-height:1}
+.calendar-modes{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;padding:4px;background:var(--line);border-radius:13px;margin-bottom:12px}
+.calendar-modes button{border:0;background:transparent;padding:7px 4px;font-size:13px}
+.calendar-modes button.selected{background:var(--card);color:var(--acc);font-weight:700;box-shadow:var(--shadow)}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin-bottom:18px}
+.weekday{text-align:center;color:var(--mut);font-size:11px;padding:5px 0}
+.calendar-day{min-width:0;min-height:66px;padding:5px 1px 4px;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:3px;border:1px solid transparent;background:transparent}
+.calendar-day .day-number{font-size:14px;font-weight:600}
+.calendar-day small{font-size:9px;color:var(--mut);line-height:1}
+.calendar-day.outside{opacity:.35}
+.calendar-day.is-today .day-number{color:var(--acc)}
+.calendar-day.is-selected{background:var(--soft);border-color:var(--acc)}
+.day-dots{display:flex;gap:3px;height:6px;align-items:center}
+.day-dots .dot{width:5px;height:5px;border-radius:50%;background:var(--acc)}
+.day-dots .dot.task{background:var(--warn)}
+.selected-date-head{display:flex;align-items:center;justify-content:space-between;margin:14px 2px 8px}
+.selected-date-head button{border:0;background:none;color:var(--acc);padding:6px}
+.agenda-day{margin-bottom:16px}
+.agenda-day h3{font-size:14px;margin:12px 2px 8px}
+.agenda-day>.mut{padding:8px 4px;font-size:13px}
+.calendar-entry{border:1px solid var(--line);border-radius:12px;background:var(--card);margin:0 0 7px;overflow:hidden}
+.entry-main{width:100%;border:0;background:transparent;display:grid;grid-template-columns:auto 1fr;gap:2px 9px;text-align:left;padding:10px 12px}
+.entry-time{font-size:12px;color:var(--acc);font-variant-numeric:tabular-nums}
+.entry-title{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.entry-type{grid-column:2;color:var(--mut);font-size:11px}
+.calendar-entry.task{border-left:3px solid var(--warn)}
+.calendar-entry.event{border-left:3px solid var(--acc)}
+@media(max-width:360px){nav button{font-size:10px}nav button svg{width:42px}.calendar-day{min-height:58px}}
+
+.calendar-entry.date{border-left:3px solid var(--acc2)}
+.day-dots .dot.date{background:var(--acc2)}
+/* Quick Capture and dashboard preferences */
+.dashboard-tools{display:flex;justify-content:flex-end;margin:0 2px 8px}
+.dashboard-tools button{border:0;background:transparent;color:var(--acc);font-size:13px;padding:5px 8px}
+.quick-capture-options{display:grid;grid-template-columns:1fr;gap:8px;margin:14px 0}
+.quick-capture-options button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:13px 14px}
+.quick-capture-options button strong{font-size:15px}
+.quick-capture-options button span{font-size:12px;color:var(--mut)}
+.widget-choice{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px;color:var(--fg)}
+.widget-choice input{width:20px;height:20px;margin:0;accent-color:var(--acc)}
+
+/* Secure vault gate */
+#vault-gate{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:24px;background:var(--bg);overflow:auto}
+.vault-card{width:min(100%,440px);padding:28px 22px;border:1px solid var(--line);border-radius:24px;background:var(--card);box-shadow:var(--shadow)}
+.vault-mark{width:48px;height:48px;display:grid;place-items:center;border-radius:15px;background:var(--soft);color:var(--acc);font-weight:800;margin-bottom:18px}
+.vault-card h1{font-size:24px;line-height:1.25;margin:0 0 10px}
+.vault-card p{color:var(--mut);font-size:14px}
+.vault-card label{display:grid;gap:7px;margin:16px 0;font-size:14px}
+.vault-card input:not([type=checkbox]){width:100%;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg);font:inherit}
+.vault-card button{width:100%;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);font:inherit;font-weight:650;margin-top:10px}
+.vault-card button.primary{background:var(--acc);color:var(--onacc);border-color:var(--acc)}
+.vault-card button:disabled{opacity:.45}
+.vault-error{color:var(--bad)!important}
+.vault-foot{font-size:12px!important;margin-top:20px}
+.recovery-code{display:block;overflow-wrap:anywhere;padding:16px;border-radius:12px;background:var(--bg);border:1px solid var(--line);font-size:13px;line-height:1.7;user-select:all}
+.vault-check{display:flex!important;grid-template-columns:auto 1fr!important;align-items:center}
+.text-button{border:0!important;background:transparent!important;color:var(--acc)!important}
+.backup-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.backup-row small{display:block;color:var(--mut);font-size:12px}
+.backup-row button{padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg)}

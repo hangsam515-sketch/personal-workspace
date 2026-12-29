@@ -1,25 +1,240 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], draft: '', lastBackup: '' });
-const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits'];
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], dashboard: ['backup','capture','tasks','events','habits','dates'], draft: '', lastBackup: '' });
+const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events'];
 
-function load() {
-  let raw = null;
-  try { raw = localStorage.getItem(KEY); } catch { return EMPTY(); }
-  if (!raw) return EMPTY();
-  try { return { ...EMPTY(), ...JSON.parse(raw) }; }
-  catch {
-    // 資料損壞時先另存原始內容，避免被下一次儲存覆蓋
-    try { localStorage.setItem(KEY + '.broken', raw); } catch {}
-    return EMPTY();
+
+// Secure local vault: IndexedDB stores only encrypted application data.
+// Password and Recovery Key wrap a randomly generated AES-256-GCM data key.
+const VAULT_DB = 'personal-workspace-vault';
+const VAULT_VERSION = 1;
+const PBKDF2_ITERATIONS = 600000;
+let db = EMPTY();
+let tab = 'today';
+let dataKey = null;
+let vaultMeta = null;
+let saveQueue = Promise.resolve();
+let lastSnapshotDay = '';
+
+function openVaultDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(VAULT_DB, VAULT_VERSION);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      if (!d.objectStoreNames.contains('records')) d.createObjectStore('records');
+      if (!d.objectStoreNames.contains('backups')) d.createObjectStore('backups', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB 開啟失敗'));
+  });
+}
+let vaultDB;
+function idbGet(store, key) {
+  return new Promise((resolve, reject) => {
+    const tx = vaultDB.transaction(store, 'readonly');
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function idbPut(store, value, key) {
+  return new Promise((resolve, reject) => {
+    const tx = vaultDB.transaction(store, 'readwrite');
+    const req = key === undefined ? tx.objectStore(store).put(value) : tx.objectStore(store).put(value, key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function idbPutVault(meta, payload) {
+  return new Promise((resolve, reject) => {
+    const tx = vaultDB.transaction('records', 'readwrite');
+    const store = tx.objectStore('records');
+    store.put(meta, 'meta'); store.put(payload, 'data');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Vault transaction aborted'));
+  });
+}
+function idbDelete(store, key) {
+  return new Promise((resolve, reject) => {
+    const tx = vaultDB.transaction(store, 'readwrite');
+    const req = tx.objectStore(store).delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+function idbAll(store) {
+  return new Promise((resolve, reject) => {
+    const tx = vaultDB.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+const bytesToB64 = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const b64ToBytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const randomBytes = n => crypto.getRandomValues(new Uint8Array(n));
+const randomKeyString = () => {
+  const b = randomBytes(32);
+  return btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+};
+async function deriveWrappingKey(secret, salt) {
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name:'PBKDF2', hash:'SHA-256', salt, iterations:PBKDF2_ITERATIONS }, material,
+    { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
+}
+async function wrapDataKey(rawKey, secret, salt) {
+  const wrappingKey = await deriveWrappingKey(secret, salt);
+  const iv = randomBytes(12);
+  const wrapped = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, wrappingKey, rawKey);
+  return { salt:bytesToB64(salt), iv:bytesToB64(iv), wrapped:bytesToB64(wrapped) };
+}
+async function unwrapDataKey(wrap, secret) {
+  const wrappingKey = await deriveWrappingKey(secret, b64ToBytes(wrap.salt));
+  const raw = await crypto.subtle.decrypt({ name:'AES-GCM', iv:b64ToBytes(wrap.iv) }, wrappingKey, b64ToBytes(wrap.wrapped));
+  return crypto.subtle.importKey('raw', raw, { name:'AES-GCM' }, true, ['encrypt','decrypt']);
+}
+async function encryptPayload(value, key = dataKey) {
+  const iv = randomBytes(12);
+  const ciphertext = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(value)));
+  return { iv:bytesToB64(iv), ciphertext:bytesToB64(ciphertext), algorithm:'AES-GCM-256' };
+}
+async function decryptPayload(payload, key) {
+  const clear = await crypto.subtle.decrypt({ name:'AES-GCM', iv:b64ToBytes(payload.iv) }, key, b64ToBytes(payload.ciphertext));
+  return JSON.parse(new TextDecoder().decode(clear));
+}
+function readLegacyData() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return EMPTY();
+    return { ...EMPTY(), ...JSON.parse(raw) };
+  } catch {
+    throw new Error('舊版資料無法讀取。為避免覆蓋或遺失，已停止遷移。請先檢查原始備份。');
   }
 }
-let db = load();
-let tab = 'today';
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
-  catch { alert('儲存失敗：瀏覽器空間不足或禁止儲存。請先匯出備份。'); }
+async function createVault(password) {
+  const rawKey = randomBytes(32);
+  dataKey = await crypto.subtle.importKey('raw', rawKey, { name:'AES-GCM' }, true, ['encrypt','decrypt']);
+  const recoveryKey = randomKeyString();
+  const pwWrap = await wrapDataKey(rawKey, password, randomBytes(16));
+  const recoveryWrap = await wrapDataKey(rawKey, recoveryKey, randomBytes(16));
+  vaultMeta = { version:1, kdf:'PBKDF2-SHA-256', iterations:PBKDF2_ITERATIONS, cipher:'AES-GCM-256',
+    passwordWrap:pwWrap, recoveryWrap, createdAt:new Date().toISOString() };
+  return recoveryKey;
+}
+
+function showRecoveryScreen(gate, recovery) {
+  gate.innerHTML = `<div class="vault-card"><div class="vault-mark">PW</div><h1>請保存 Recovery Key</h1>
+    <p>這是復原資料的唯一備援密鑰。請保存在安全位置；不會儲存在未加密的本機資料中。</p>
+    <code class="recovery-code">${esc(recovery)}</code>
+    <button id="copy-recovery" type="button">複製 Recovery Key</button>
+    <label class="vault-check"><input id="recovery-saved" type="checkbox"> 我已安全保存 Recovery Key</label>
+    <button id="finish-vault" class="primary" disabled>完成並進入工作臺</button></div>`;
+  $('#copy-recovery').onclick = async () => { try { await navigator.clipboard.writeText(recovery); toast('已複製'); } catch { alert('無法自動複製，請手動選取 Recovery Key。'); } };
+  $('#recovery-saved').onchange = e => $('#finish-vault').disabled = !e.target.checked;
+  $('#finish-vault').onclick = () => { sessionStorage.removeItem('pw_pending_recovery'); gate.remove(); revealApp(); };
+}
+function showGate(mode, message = '') {
+  document.querySelectorAll('body > header, body > main, body > nav, body > #fab, body > #toast').forEach(x => x.hidden = true);
+  let gate = document.getElementById('vault-gate');
+  if (!gate) { gate = document.createElement('section'); gate.id='vault-gate'; document.body.appendChild(gate); }
+  const setup = mode === 'setup';
+  const recover = mode === 'recover';
+  gate.innerHTML = `<div class="vault-card">
+    <div class="vault-mark">PW</div>
+    <h1>${setup ? '建立個人工作臺保險庫' : recover ? '使用 Recovery Key 復原' : '個人工作臺已鎖定'}</h1>
+    <p>${setup ? '建立 Owner 密碼。你的資料會以 AES-256-GCM 加密後儲存在本機。' : recover ? '輸入 Recovery Key，並設定新的 Owner 密碼。' : '輸入 Owner 密碼以解鎖本機資料。'}</p>
+    ${message ? `<p class="vault-error">${esc(message)}</p>` : ''}
+    <form id="vault-form">
+      ${recover ? '<label>Recovery Key<input name="recovery" autocomplete="off" autocapitalize="none" required></label>' : ''}
+      ${!recover ? '<label>Owner 密碼<input name="password" type="password" autocomplete="current-password" minlength="12" required></label>' : ''}
+      ${setup ? '<label>確認 Owner 密碼<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>' : recover ? '<label>新的 Owner 密碼<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label><label>確認新 Owner 密碼<input name="confirmAgain" type="password" autocomplete="new-password" minlength="12" required></label>' : ''}
+      <button class="primary" type="submit">${setup ? '建立保險庫' : recover ? '復原並設定新密碼' : '解鎖'}</button>
+    </form>
+    ${mode === 'unlock' ? '<button id="recover-mode" class="text-button" type="button">使用 Recovery Key</button>' : ''}
+    <p class="vault-foot">資料只儲存在此裝置的瀏覽器。清除網站資料前，請先建立加密備份。</p>
+  </div>`;
+  gate.hidden = false;
+  if (mode === 'blocked') { $('#vault-form').hidden = true; return; }
+  $('#vault-form').onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const button = e.currentTarget.querySelector('button');
+    button.disabled = true; button.textContent = '處理中…';
+    try {
+      if (setup) {
+        const pw=f.get('password'), confirmPw=f.get('confirm');
+        if (pw.length < 12 || pw !== confirmPw) throw new Error('密碼至少需要 12 個字元，且兩次輸入必須相同。');
+        const legacy = readLegacyData();
+        const recovery = await createVault(pw);
+        db = legacy;
+        const payload = await encryptPayload(db);
+        await idbPutVault(vaultMeta, payload);
+        localStorage.removeItem(KEY);
+        sessionStorage.setItem('pw_pending_recovery', recovery);
+        showRecoveryScreen(gate, recovery);
+        return;
+      }
+      if (recover) {
+        const pw=f.get('confirm'), recovery=f.get('recovery');
+        if (pw.length < 12 || pw !== f.get('confirmAgain')) throw new Error('新密碼至少需要 12 個字元，且兩次輸入必須相同。');
+        const raw = await unwrapDataKey(vaultMeta.recoveryWrap, recovery.trim());
+        dataKey = raw;
+        db = await decryptPayload(await idbGet('records','data'), dataKey);
+        const rawExport = await crypto.subtle.exportKey('raw', dataKey);
+        vaultMeta.passwordWrap = await wrapDataKey(rawExport, pw, randomBytes(16));
+        await idbPut('records', vaultMeta, 'meta');
+      } else {
+        dataKey = await unwrapDataKey(vaultMeta.passwordWrap, f.get('password'));
+        db = { ...EMPTY(), ...(await decryptPayload(await idbGet('records','data'), dataKey)) };
+      }
+      const pendingRecovery = sessionStorage.getItem('pw_pending_recovery');
+      if (pendingRecovery) { showRecoveryScreen(gate, pendingRecovery); return; }
+      gate.remove(); revealApp();
+    } catch (err) {
+      dataKey=null;
+      showGate(mode, err instanceof DOMException ? '密碼或 Recovery Key 不正確，或資料驗證失敗。' : err.message);
+    }
+  };
+  const recoveryButton = $('#recover-mode');
+  if (recoveryButton) recoveryButton.onclick = () => showGate('recover');
+}
+function revealApp() {
+  document.querySelectorAll('body > header, body > main, body > nav, body > #fab, body > #toast').forEach(x => x.hidden = false);
+  render();
+}
+async function save() {
+  if (!dataKey || !vaultMeta) return;
+  saveQueue = saveQueue.then(async () => {
+    const payload = await encryptPayload(db);
+    const day = today();
+    if (lastSnapshotDay !== day) {
+      const previous = await idbGet('records','data');
+      if (previous) {
+        const existing = await idbAll('backups');
+        if (!existing.some(x => String(x.createdAt || '').slice(0,10) === day)) {
+          await idbPut('backups', { id:Date.now(), createdAt:new Date().toISOString(), payload:previous });
+        }
+        const backups = (await idbAll('backups')).sort((a,b)=>b.id-a.id);
+        for (const old of backups.slice(14)) await idbDelete('backups', old.id);
+      }
+      lastSnapshotDay = day;
+    }
+    await idbPut('records', payload, 'data');
+  }).catch(err => { console.error(err); alert('加密儲存失敗。請勿關閉或清除網站資料，並立即匯出可用備份。'); });
+  return saveQueue;
+}
+async function bootVault() {
+  try {
+    if (!crypto?.subtle || !indexedDB) throw new Error('此瀏覽器不支援必要的安全儲存功能。請使用 HTTPS 的最新版瀏覽器。');
+    vaultDB = await openVaultDB();
+    vaultMeta = await idbGet('records','meta');
+    if (!vaultMeta) showGate('setup');
+    else showGate('unlock');
+  } catch (err) {
+    showGate('blocked', err.message + ' 資料未被修改。');
+  }
 }
 
 /* ---------- 工具 ---------- */
@@ -162,6 +377,17 @@ const FORMS = {
     ['repeat', '重複', 'select', { options: [['', '不重複'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']] }],
     ['weekday', '星期幾', 'select', { options: [1, 2, 3, 4, 5, 6, 0].map(d => [String(d), '星期' + '日一二三四五六'[d]]) }],
     ['monthDay', '每月幾號（該月沒有這天就排在月底）', 'select', { options: Array.from({ length: 31 }, (_, i) => [String(i + 1), `${i + 1} 日`]) }]] },
+  events: { name: '行程', fields: [
+    ['title', '行程名稱', 'text', { required: true }],
+    ['startDate', '開始日期', 'date', { required: true }],
+    ['endDate', '結束日期（同一天可留空）', 'date'],
+    ['startTime', '開始時間（全天活動可留空）', 'time'],
+    ['endTime', '結束時間', 'time'],
+    ['category', '分類', 'select', { options: [['personal','個人'],['appointment','預約'],['exercise','運動'],['travel','旅行'],['other','其他']] }],
+    ['repeat', '重複', 'select', { options: [['','不重複'],['daily','每天'],['weekly','每週'],['monthly','每月'],['yearly','每年']] }],
+    ['repeatUntil', '重複結束日期（可留空，代表持續重複）', 'date'],
+    ['notes', '備註', 'textarea']
+  ] },
   dates: { name: '重要日期', fields: [
     ['title', '名稱（例如：生日、路稅、車險）', 'text', { required: true }],
     ['date', '日期', 'date', { required: true }],
@@ -174,7 +400,7 @@ const FORMS = {
 
 function edit(list, id) {
   const def = FORMS[list], item = db[list].find(x => x.id === id);
-  const v = { ...(item || (list === 'tasks' ? { due: today() } : {})) };
+  const v = { ...(item || (list === 'tasks' ? { due: today() } : list === 'events' ? { startDate: calendarSelected, category: 'personal' } : {})) };
   if (list === 'tasks') {
     const d = parse(v.due || today());
     v.weekday = String(d.getDay());
@@ -190,7 +416,7 @@ function edit(list, id) {
   };
   $('#form').innerHTML = `<h2>${item ? '編輯' : '新增'}${def.name}</h2>${def.fields.map(field).join('')}
     <div class="actions">${item ? '<button type="button" class="del">刪除</button>' : ''}<button type="button" class="cancel">取消</button><button class="primary">儲存</button></div>`;
-  $('#form').onsubmit = () => {
+  $('#form').onsubmit = (e) => {
     const data = Object.fromEntries(new FormData($('#form')));
     if (list === 'tasks') {
       const wd = Number(data.weekday), day = Number(data.monthDay);
@@ -204,7 +430,15 @@ function edit(list, id) {
         data.anchorDay = day;
       }
     }
-    if (item) Object.assign(item, data); else db[list].push({ id: uid(), done: false, ...(list === 'habits' ? { log: [] } : {}), ...(list === 'lists' ? { items: [] } : {}), ...data });
+    if (list === 'events') {
+      data.endDate = data.endDate || data.startDate;
+      if (data.endDate < data.startDate) { e.preventDefault(); alert('結束日期不能早於開始日期。'); return; }
+      if (data.repeatUntil && data.repeatUntil < data.startDate) { e.preventDefault(); alert('重複結束日期不能早於開始日期。'); return; }
+      if (!data.repeat) data.repeatUntil = '';
+      if (!data.startTime) data.endTime = '';
+      if (data.startTime && data.endTime && data.endTime <= data.startTime && data.endDate === data.startDate) { alert('同一天的結束時間必須晚於開始時間。'); return; }
+    }
+    if (item) Object.assign(item, data); else db[list].push({ id: uid(), done: false, ...(list === 'habits' ? { log: [] } : {}), ...(list === 'lists' ? { items: [] } : {}), ...(list === 'notes' ? { created: Date.now() } : {}), ...data });
     save(); render();
   };
   if (list === 'tasks') {
@@ -225,6 +459,76 @@ function edit(list, id) {
     save(); $('#dlg').close(); render();
   };
   $('#dlg').showModal();
+}
+
+/* ---------- Calendar & Schedule ---------- */
+let calendarMode = 'month';
+let calendarCursor = parse(today());
+let calendarSelected = today();
+const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+const monthStart = d => new Date(d.getFullYear(), d.getMonth(), 1);
+const monthEnd = d => new Date(d.getFullYear(), d.getMonth() + 1, 0);
+const monthLabel = d => d.toLocaleDateString('zh-TW', { year: 'numeric', month: 'long' });
+const eventRepeatLabel = { daily: '每天', weekly: '每週', monthly: '每月', yearly: '每年' };
+function eventOccursOn(ev, day) {
+  const duration = Math.max(0, Math.round((parse(ev.endDate || ev.startDate) - parse(ev.startDate)) / 864e5));
+  if (day < ev.startDate || (ev.repeatUntil && day > ev.repeatUntil)) return false;
+  const matches = candidate => {
+    if (candidate < ev.startDate) return false;
+    if (!ev.repeat) return candidate === ev.startDate;
+    const start = parse(ev.startDate), current = parse(candidate);
+    if (ev.repeat === 'daily') return true;
+    if (ev.repeat === 'weekly') return current.getDay() === start.getDay();
+    if (ev.repeat === 'monthly') return current.getDate() === Math.min(start.getDate(), new Date(current.getFullYear(), current.getMonth()+1, 0).getDate());
+    if (ev.repeat === 'yearly') return current.getMonth() === start.getMonth() && current.getDate() === Math.min(start.getDate(), new Date(current.getFullYear(), current.getMonth()+1, 0).getDate());
+    return false;
+  };
+  for (let offset = 0; offset <= duration; offset++) if (matches(addDays(day, -offset))) return true;
+  return false;
+}
+function dateOccursOn(x, day) {
+  if (day < x.date) return false;
+  if (!x.repeat) return day === x.date;
+  const start = parse(x.date), current = parse(day);
+  if (x.repeat === 'monthly') return current.getDate() === Math.min(start.getDate(), new Date(current.getFullYear(), current.getMonth()+1, 0).getDate());
+  if (x.repeat === 'yearly') return current.getMonth() === start.getMonth() && current.getDate() === Math.min(start.getDate(), new Date(current.getFullYear(), current.getMonth()+1, 0).getDate());
+  return false;
+}
+function eventEntries(day) {
+  const events = db.events.filter(e => eventOccursOn(e, day)).map(e => ({ kind: 'event', id: e.id, title: e.title, time: e.startTime || '', category: e.category || 'personal', repeat: e.repeat }));
+  const tasks = db.tasks.filter(t => !t.done && t.due === day).map(t => ({ kind: 'task', id: t.id, title: t.title, time: t.time || '', repeat: t.repeat }));
+  const dates = db.dates.filter(x => dateOccursOn(x, day)).map(x => ({ kind: 'date', id: x.id, title: x.title, time: '', repeat: x.repeat }));
+  return [...events, ...tasks, ...dates].sort((a,b) => (a.time || '99:99').localeCompare(b.time || '99:99'));
+}
+function calendarEntryCard(x) {
+  const label = x.time ? x.time + ' · ' : '全天 · ';
+  const cat = x.kind === 'task' ? '待辦' : x.kind === 'date' ? '重要日期' : ({personal:'個人',appointment:'預約',exercise:'運動',travel:'旅行',other:'其他'}[x.category] || '行程');
+  return `<article class="calendar-entry ${x.kind}"><button class="entry-main" data-open-entry="${x.kind}" data-id="${esc(x.id)}"><span class="entry-time">${esc(label)}</span><span class="entry-title">${esc(x.title)}</span><span class="entry-type">${cat}${x.repeat ? ' · 重複' : ''}</span></button></article>`;
+}
+function calendarView() {
+  const cursor = calendarCursor, selected = calendarSelected;
+  const start = calendarMode === 'month' ? (() => { const d=monthStart(cursor); d.setDate(d.getDate()-d.getDay()); return iso(d); })() : calendarMode === 'week' ? (() => { const d=parse(selected); d.setDate(d.getDate()-d.getDay()); return iso(d); })() : selected;
+  const count = calendarMode === 'month' ? 42 : calendarMode === 'week' ? 7 : 1;
+  const days = Array.from({length:count}, (_,i)=>addDays(start,i));
+  const head = `<div class="calendar-toolbar"><button data-cal-shift="-1" aria-label="上一個">‹</button><strong>${calendarMode === 'month' ? monthLabel(cursor) : calendarMode === 'week' ? `${start} – ${addDays(start,6)}` : parse(selected).toLocaleDateString('zh-TW',{year:'numeric',month:'long',day:'numeric'})}</strong><button data-cal-shift="1" aria-label="下一個">›</button></div>
+    <div class="calendar-modes">${[['month','月'],['week','週'],['day','日'],['agenda','列表']].map(([m,l])=>`<button class="${calendarMode===m?'selected':''}" data-cal-mode="${m}">${l}</button>`).join('')}</div>`;
+  let grid = '';
+  if (calendarMode === 'month' || calendarMode === 'week') {
+    grid = `<div class="calendar-grid"><div class="weekday">日</div><div class="weekday">一</div><div class="weekday">二</div><div class="weekday">三</div><div class="weekday">四</div><div class="weekday">五</div><div class="weekday">六</div>${days.map(day=>{
+      const d=parse(day), inMonth=calendarMode !== 'month' || d.getMonth()===cursor.getMonth(), entries=eventEntries(day);
+      return `<button class="calendar-day ${day===today()?'is-today':''} ${day===selected?'is-selected':''} ${inMonth?'':'outside'}" data-cal-day="${day}"><span class="day-number">${d.getDate()}</span><span class="day-dots">${entries.slice(0,3).map(x=>`<i class="dot ${x.kind}"></i>`).join('')}</span><small>${entries.length?entries.length+' 項':''}</small></button>`;
+    }).join('')}</div>`;
+  }
+  const listDays = calendarMode === 'agenda' ? Array.from({length:30},(_,i)=>addDays(selected,i)) : [selected];
+  const agenda = listDays.map(day=>{const entries=eventEntries(day); return `<section class="agenda-day"><h3>${parse(day).toLocaleDateString('zh-TW',{month:'long',day:'numeric',weekday:'short'})}</h3>${entries.length?entries.map(calendarEntryCard).join(''):'<p class="mut">沒有行程</p>'}</section>`;}).join('');
+  return head + grid + `<div class="selected-date-head"><strong>${calendarMode==='agenda'?'未來 30 天':parse(selected).toLocaleDateString('zh-TW',{month:'long',day:'numeric',weekday:'short'})}</strong><button data-add="events">＋ 新增行程</button></div>` + (calendarMode==='day'||calendarMode==='agenda'?agenda:agenda);
+}
+function shiftCalendar(amount) {
+  if (calendarMode === 'month') { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth()+amount, 1); calendarSelected = iso(new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1)); }
+  else if (calendarMode === 'week') calendarSelected = addDays(calendarSelected, amount*7);
+  else calendarSelected = addDays(calendarSelected, amount*(calendarMode==='agenda'?30:1));
+  if (calendarMode !== 'month') calendarCursor = parse(calendarSelected);
+  render();
 }
 
 /* ---------- 筆記 ---------- */
@@ -302,16 +606,22 @@ function listCard(l) {
 }
 
 const VIEWS = {
+  calendar() { return calendarView(); },
   today() {
     const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDue);
     const near = db.dates.filter(isNear).sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
-    const hasData = LISTS.some(k => db[k].length);
+    const hasData = LISTS.some(k => (db[k] || []).length);
     const stale = hasData && (!db.lastBackup || diffDays(db.lastBackup) <= -7);
-    return (stale ? `<div class="card"><div class="body warn" data-go="more">${db.lastBackup ? '超過 7 天未備份' : '尚未備份過資料'}，點這裡匯出</div></div>` : '')
-      + capture(1)
-      + section('今天要做', tasks.map(taskCard).join(''), '沒有到期事項')
-      + section('習慣打卡', db.habits.map(habitCard).join(''), '到「生活」頁新增習慣')
-      + section('快到的日期', near.map(dateCard).join(''), '沒有');
+    const widgets = {
+      backup: stale ? `<div class="card"><div class="body warn" data-go="more">${db.lastBackup ? '超過 7 天未備份' : '尚未備份過資料'}，點這裡匯出</div></div>` : '',
+      capture: capture(1),
+      tasks: section('今天要做', tasks.map(taskCard).join(''), '沒有到期事項'),
+      events: section('今日行程', db.events.filter(e => eventOccursOn(e, today())).sort((a,b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99')).map(e => calendarEntryCard({kind:'event', id:e.id, title:e.title, time:e.startTime || '', category:e.category, repeat:e.repeat})).join(''), '沒有安排行程'),
+      habits: section('習慣打卡', db.habits.map(habitCard).join(''), '到「生活」頁新增習慣'),
+      dates: section('快到的日期', near.map(dateCard).join(''), '沒有')
+    };
+    const order = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
+    return `<div class="dashboard-tools"><button data-act="dashboardSettings">自訂首頁</button></div>` + order.filter(k => widgets[k] !== undefined).map(k => widgets[k]).join('');
   },
   tasks() {
     const open = db.tasks.filter(t => !t.done).sort(byDue);
@@ -331,19 +641,65 @@ const VIEWS = {
     return capture() + `<input id="search" type="search" placeholder="搜尋筆記" aria-label="搜尋筆記" value="${esc(query)}"><div id="notes">${noteList()}</div>`;
   },
   more() {
-    return section('備份與匯出', `<p class="mut">資料只存在這部手機的瀏覽器。清除瀏覽資料會一併刪掉，請定期備份。上次備份：${esc(db.lastBackup) || '從未'}</p>
-      <div class="row"><button class="primary" data-act="backup">匯出備份</button><button data-act="restore">匯入備份</button></div>`);
+    return section('備份與匯出', `<p class="mut">資料以 AES-256-GCM 加密儲存在本機。匯出檔亦為加密備份；清除網站資料前請先匯出。上次匯出：${esc(db.lastBackup) || '從未'}</p>
+      <div class="row"><button class="primary" data-act="backup">匯出加密備份</button><button data-act="restore">匯入備份</button></div>`)
+      + section('自動加密備份', '<p class="mut">保留最近 14 份本機加密快照。</p><div id="auto-backups"><p class="mut">載入中…</p></div>');
   }
 };
 
-const TITLES = { today: '今日', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', more: '備份' };
-const ADD = { today: 'tasks', tasks: 'tasks', notes: 'notes', lists: 'lists' };
+
+async function refreshBackupList() {
+  const host = $('#auto-backups');
+  if (!host) return;
+  try {
+    const backups = (await idbAll('backups')).sort((a,b)=>b.id-a.id);
+    host.innerHTML = backups.length ? backups.map((b,i)=>`<div class="backup-row"><div><strong>${esc(new Date(b.createdAt).toLocaleString())}</strong><small>加密快照 ${i+1}</small></div><button type="button" data-snapshot="${b.id}">還原</button></div>`).join('') : '<p class="mut">目前尚未建立自動快照。首次資料變更後會開始建立。</p>';
+    host.querySelectorAll('[data-snapshot]').forEach(button => button.onclick = async () => {
+      const id = Number(button.dataset.snapshot);
+      if (!confirm('還原會取代目前所有資料。建議先匯出目前資料，確定還原？')) return;
+      try {
+        const snapshot = backups.find(x => x.id === id);
+        db = { ...EMPTY(), ...(await decryptPayload(snapshot.payload, dataKey)) };
+        await save(); render(); toast('已還原加密快照');
+      } catch { alert('快照無法解密，資料沒有變更。'); }
+    });
+  } catch { host.innerHTML = '<p class="bad">無法讀取自動備份。</p>'; }
+}
+
+function quickCaptureDialog() {
+  $('#form').innerHTML = `<h2>快速記錄</h2><p class="mut">選擇要新增的資料類型。</p>
+    <div class="quick-capture-options">
+      <button type="button" data-qcap="tasks"><strong>待辦事項</strong><span>需要完成的事情</span></button>
+      <button type="button" data-qcap="events"><strong>行程</strong><span>指定日期或時間的活動</span></button>
+      <button type="button" data-qcap="notes"><strong>筆記</strong><span>想法、資訊及臨時記錄</span></button>
+    </div><div class="actions"><button type="button" class="cancel">取消</button></div>`;
+  $('#form').onsubmit = null;
+  $('#form .cancel').onclick = () => $('#dlg').close();
+  $('#dlg').showModal();
+}
+function dashboardSettingsDialog() {
+  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期']];
+  const active = new Set(Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard);
+  $('#form').innerHTML = `<h2>自訂首頁</h2><p class="mut">選擇要在「今日」頁面顯示的區塊。取消勾選不會刪除資料。</p>
+    ${choices.map(([id,label])=>`<label class="widget-choice"><input type="checkbox" name="widget" value="${id}" ${active.has(id)?'checked':''}>${label}</label>`).join('')}
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary">儲存設定</button></div>`;
+  $('#form').onsubmit = () => {
+    db.dashboard = [...new FormData($('#form')).getAll('widget')];
+    save(); render();
+  };
+  $('#form .cancel').onclick = () => $('#dlg').close();
+  $('#dlg').showModal();
+}
+
+const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', more: '備份' };
+const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
-  $('#fab').hidden = !ADD[tab];
+  $('#fab').hidden = false;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab === 'more' && dataKey) refreshBackupList();
 }
 
 /* ---------- 匯出匯入 ---------- */
@@ -354,15 +710,19 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 const ACTIONS = {
+  dashboardSettings() { dashboardSettingsDialog(); },
   addNote() {
     const text = $('#draft').value.trim();
     if (!text) return $('#draft').focus();
     db.notes.push({ id: uid(), done: false, text, created: Date.now() });
     db.draft = ''; save(); render(); toast('已儲存到筆記');
   },
-  backup() {
-    db.lastBackup = today(); save();
-    download(`workbench-backup-${today()}.json`, JSON.stringify(db, null, 2), 'application/json');
+  async backup() {
+    db.lastBackup = today();
+    await save();
+    const payload = await encryptPayload(db);
+    const envelope = { format:'personal-workspace-encrypted-backup', version:1, meta:vaultMeta, payload, exportedAt:new Date().toISOString() };
+    download(`personal-workspace-encrypted-${today()}.json`, JSON.stringify(envelope, null, 2), 'application/json');
     render();
   },
   restore() {
@@ -371,14 +731,27 @@ const ACTIONS = {
     input.onchange = async () => {
       try {
         const data = JSON.parse(await input.files[0].text());
+        let restored;
+        if (data.format === 'personal-workspace-encrypted-backup' && data.version === 1 && data.meta && data.payload) {
+          const secret = prompt('請輸入建立這份備份時使用的 Owner 密碼或 Recovery Key：');
+          if (!secret) return;
+          let backupKey;
+          try { backupKey = await unwrapDataKey(data.meta.passwordWrap, secret); }
+          catch { backupKey = await unwrapDataKey(data.meta.recoveryWrap, secret.trim()); }
+          restored = await decryptPayload(data.payload, backupKey);
+        } else {
+          // 舊版明文 JSON 僅作遷移用途；匯入後會立即重新加密儲存。
+          restored = data;
+        }
         const okList = a => Array.isArray(a) && a.every(x => x && typeof x.id === 'string');
-        // 舊版備份沒有清單、日期、習慣，仍可匯入
-        if (!okList(data.tasks) || !okList(data.notes) || !LISTS.every(k => data[k] === undefined || okList(data[k]))) throw 0;
-        if (!(data.lists || []).every(l => okList(l.items)) || !(data.habits || []).every(h => Array.isArray(h.log))
-          || !(data.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) throw 0;
+        if (!okList(restored.tasks) || !okList(restored.notes) || !LISTS.every(k => restored[k] === undefined || okList(restored[k]))) throw 0;
+        if (!(restored.events || []).every(e => typeof e.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate))) throw 0;
+        if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => ['backup','capture','tasks','events','habits','dates'].includes(x)))) throw 0;
+        if (!(restored.lists || []).every(l => okList(l.items)) || !(restored.habits || []).every(h => Array.isArray(h.log))
+          || !(restored.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) throw 0;
         if (!confirm('匯入會取代目前手機上的全部資料，確定？')) return;
-        db = { ...EMPTY(), ...data }; save(); render();
-      } catch { alert('這不是有效的備份檔，資料沒有變更。'); }
+        db = { ...EMPTY(), ...restored }; await save(); render();
+      } catch { alert('備份無法解密或格式無效，資料沒有變更。'); }
     };
     input.click();
   },
@@ -389,10 +762,11 @@ const ACTIONS = {
 const go = e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; render(); scrollTo(0, 0); } };
 $('#nav').onclick = go;
 $('header').onclick = go;
-$('#fab').onclick = () => {
-  if (tab === 'notes') { scrollTo(0, 0); $('#draft').focus(); }
-  else edit(ADD[tab]);
+$('#form').onclick = e => {
+  const b = e.target.closest('[data-qcap]');
+  if (b) { const type = b.dataset.qcap; $('#dlg').close(); edit(type); }
 };
+$('#fab').onclick = () => quickCaptureDialog();
 function itemAction(action, listId, id) {
   const l = db.lists.find(x => x.id === listId);
   const before = l.items.map(x => ({ ...x }));
@@ -416,10 +790,14 @@ $('#main').oninput = e => {
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
 };
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal],[data-cal-shift],[data-cal-mode],[data-cal-day],[data-open-entry]');
   if (!el) return;
   const d = el.dataset;
-  if (d.cal) calendarDialog(d.cal);
+  if (d.calShift) shiftCalendar(Number(d.calShift));
+  else if (d.calMode) { calendarMode = d.calMode; render(); }
+  else if (d.calDay) { calendarSelected = d.calDay; calendarCursor = parse(d.calDay); render(); }
+  else if (d.openEntry) edit(({task:'tasks',event:'events',date:'dates'})[d.openEntry], d.id);
+  else if (d.cal) calendarDialog(d.cal);
   else if (d.add) edit(d.add);
   else if (d.habit) { toggleDay(db.habits.find(h => h.id === d.habit), d.day); save(); render(); }
   else if (d.item) itemAction(d.item, d.list, d.id);
@@ -439,6 +817,6 @@ $('#main').onclick = e => {
 };
 // 回到 app 時更新日期；正在打字時不重畫，避免中斷輸入
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.activeElement?.matches('#main input, #main textarea')) render(); });
-render();
+bootVault();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
