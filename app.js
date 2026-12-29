@@ -1,8 +1,8 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], dashboard: ['backup','capture','tasks','events','habits','dates'], draft: '', lastBackup: '' });
-const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events'];
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], dashboard: ['backup','capture','tasks','events','habits','dates','healthSummary'], draft: '', lastBackup: '' });
+const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords'];
 
 
 // Secure local vault: IndexedDB stores only encrypted application data.
@@ -531,6 +531,94 @@ function shiftCalendar(amount) {
   render();
 }
 
+
+/* ---------- Health & Fitness ---------- */
+const healthTypeLabel = { weight:'體重／身體數據', workout:'運動', sleep:'睡眠', water:'飲水' };
+const healthActivityLabel = { football:'足球', running:'跑步', walking:'步行', strength:'重量訓練', cycling:'單車', swimming:'游泳', other:'其他' };
+function healthRecords(type) {
+  return db.healthRecords.filter(x => !type || x.type === type).sort((a,b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0)-(a.createdAt || 0));
+}
+function healthAddDialog(type='weight', id='') {
+  const item = db.healthRecords.find(x => x.id === id);
+  const v = { date:today(), ...(item || {}) };
+  const fields = type === 'weight'
+    ? `<label>日期<input name="date" type="date" value="${esc(v.date)}" required></label>
+       <label>體重（kg）<input name="weight" type="number" min="0" max="500" step="0.1" inputmode="decimal" value="${esc(v.weight ?? '')}" required></label>
+       <label>腰圍（cm，可選）<input name="waist" type="number" min="0" max="300" step="0.1" inputmode="decimal" value="${esc(v.waist ?? '')}"></label>
+       <label>體脂（%，可選）<input name="bodyFat" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${esc(v.bodyFat ?? '')}"></label>`
+    : type === 'workout'
+    ? `<label>日期<input name="date" type="date" value="${esc(v.date)}" required></label>
+       <label>運動類型<select name="activity">${Object.entries(healthActivityLabel).map(([k,l])=>`<option value="${k}" ${v.activity===k?'selected':''}>${l}</option>`).join('')}</select></label>
+       <label>運動時間（分鐘）<input name="duration" type="number" min="1" max="1440" step="1" inputmode="numeric" value="${esc(v.duration ?? '')}" required></label>
+       <label>距離（km，可選）<input name="distance" type="number" min="0" max="1000" step="0.1" inputmode="decimal" value="${esc(v.distance ?? '')}"></label>
+       <label>備註<textarea name="notes" rows="3">${esc(v.notes || '')}</textarea></label>`
+    : type === 'sleep'
+    ? `<label>日期（起床日）<input name="date" type="date" value="${esc(v.date)}" required></label>
+       <label>睡眠時間（小時）<input name="hours" type="number" min="0" max="24" step="0.1" inputmode="decimal" value="${esc(v.hours ?? '')}" required></label>
+       <label>睡眠品質<select name="quality"><option value="">未評分</option>${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(v.quality)===String(n)?'selected':''}>${n} / 5</option>`).join('')}</select></label>
+       <label>備註<textarea name="notes" rows="3">${esc(v.notes || '')}</textarea></label>`
+    : `<label>日期<input name="date" type="date" value="${esc(v.date)}" required></label>
+       <label>飲水量（ml）<input name="amount" type="number" min="1" max="10000" step="1" inputmode="numeric" value="${esc(v.amount ?? '')}" required></label>
+       <label>備註<textarea name="notes" rows="2">${esc(v.notes || '')}</textarea></label>`;
+  $('#form').innerHTML = `<h2>${item?'編輯':'新增'}${healthTypeLabel[type]}</h2>${fields}
+    <div class="actions">${item?'<button type="button" class="del">刪除</button>':''}<button type="button" class="cancel">取消</button><button class="primary">儲存</button></div>`;
+  $('#form').onsubmit = e => {
+    e.preventDefault();
+    const raw = Object.fromEntries(new FormData($('#form')));
+    const data = { type, date:raw.date, createdAt:item?.createdAt || Date.now() };
+    for (const [k,val] of Object.entries(raw)) {
+      if (k === 'date' || k === 'notes' && !val.trim()) continue;
+      if (['weight','waist','bodyFat','duration','distance','hours','quality','amount'].includes(k)) {
+        if (val !== '') data[k] = Number(val);
+      } else data[k] = val;
+    }
+    if (item) {
+      for (const key of ['waist','bodyFat','distance','notes','quality']) if (raw[key] === '') delete item[key];
+      Object.assign(item,data);
+    } else db.healthRecords.push({id:uid(),...data});
+    save(); $('#dlg').close(); render(); toast('健康紀錄已儲存');
+  };
+  $('#form .cancel').onclick = () => $('#dlg').close();
+  if (item) $('#form .del').onclick = () => {
+    if (!confirm('確定刪除這筆健康紀錄？')) return;
+    db.healthRecords = db.healthRecords.filter(x=>x.id!==id);
+    save(); $('#dlg').close(); render();
+  };
+  $('#dlg').showModal();
+}
+function healthRecordCard(x) {
+  let detail = '';
+  if (x.type === 'weight') detail = `${x.weight} kg${x.waist ? ` · 腰圍 ${x.waist} cm` : ''}${x.bodyFat ? ` · 體脂 ${x.bodyFat}%` : ''}`;
+  if (x.type === 'workout') detail = `${healthActivityLabel[x.activity] || '運動'} · ${x.duration} 分鐘${x.distance ? ` · ${x.distance} km` : ''}`;
+  if (x.type === 'sleep') detail = `${x.hours} 小時${x.quality ? ` · 品質 ${x.quality}/5` : ''}`;
+  if (x.type === 'water') detail = `${Number(x.amount).toLocaleString()} ml`;
+  return `<button class="health-record" data-health-edit="${esc(x.id)}"><span class="health-record-date">${esc(x.date)}</span><span class="health-record-main"><strong>${esc(healthTypeLabel[x.type] || '紀錄')}</strong><small>${esc(detail)}</small></span><span class="health-chevron">›</span></button>`;
+}
+function healthSummaryData() {
+  const records = healthRecords();
+  const weights = records.filter(x=>x.type==='weight');
+  const workouts = records.filter(x=>x.type==='workout' && x.date >= daysAgo(6) && x.date <= today());
+  const sleeps = records.filter(x=>x.type==='sleep').slice(0,7);
+  const waters = records.filter(x=>x.type==='water' && x.date===today()).reduce((n,x)=>n+Number(x.amount||0),0);
+  const workoutMinutes = workouts.reduce((n,x)=>n+Number(x.duration||0),0);
+  return { latestWeight:weights[0], workoutCount:workouts.length, workoutMinutes, avgSleep:sleeps.length?sleeps.reduce((n,x)=>n+Number(x.hours||0),0)/sleeps.length:null, water:waters };
+}
+function healthView() {
+  const s=healthSummaryData(), recent=healthRecords().slice(0,12);
+  return `<div class="health-overview">
+    <div class="health-stat"><small>最近體重</small><strong>${s.latestWeight?`${s.latestWeight.weight} kg`:'—'}</strong><span>${s.latestWeight?esc(s.latestWeight.date):'尚未記錄'}</span></div>
+    <div class="health-stat"><small>本週運動</small><strong>${s.workoutMinutes} 分鐘</strong><span>${s.workoutCount} 次活動</span></div>
+    <div class="health-stat"><small>最近睡眠平均</small><strong>${s.avgSleep===null?'—':s.avgSleep.toFixed(1)+' 小時'}</strong><span>最近最多 7 筆紀錄</span></div>
+    <div class="health-stat"><small>今日飲水</small><strong>${s.water.toLocaleString()} ml</strong><span>今日累計</span></div>
+  </div>
+  <h2>快速新增</h2><div class="health-actions">
+    <button data-health-add="weight">＋ 體重</button><button data-health-add="workout">＋ 運動</button>
+    <button data-health-add="sleep">＋ 睡眠</button><button data-health-add="water">＋ 飲水</button>
+  </div>
+  <h2>最近紀錄</h2>${recent.length?recent.map(healthRecordCard).join(''):'<p class="empty">還沒有健康紀錄。可以先記錄體重或今天的運動。</p>'}
+  <p class="health-footnote">這是個人生活紀錄工具，不提供醫療診斷或健康風險判斷。所有紀錄只儲存在本機加密保險庫。</p>`;
+}
+
 /* ---------- 筆記 ---------- */
 let query = '';
 const when = ms => ms ? new Date(ms).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
@@ -607,6 +695,7 @@ function listCard(l) {
 
 const VIEWS = {
   calendar() { return calendarView(); },
+  health() { return healthView(); },
   today() {
     const tasks = db.tasks.filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).sort(byDue);
     const near = db.dates.filter(isNear).sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
@@ -618,7 +707,9 @@ const VIEWS = {
       tasks: section('今天要做', tasks.map(taskCard).join(''), '沒有到期事項'),
       events: section('今日行程', db.events.filter(e => eventOccursOn(e, today())).sort((a,b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99')).map(e => calendarEntryCard({kind:'event', id:e.id, title:e.title, time:e.startTime || '', category:e.category, repeat:e.repeat})).join(''), '沒有安排行程'),
       habits: section('習慣打卡', db.habits.map(habitCard).join(''), '到「生活」頁新增習慣'),
-      dates: section('快到的日期', near.map(dateCard).join(''), '沒有')
+      dates: section('快到的日期', near.map(dateCard).join(''), '沒有'),
+      healthSummary: (() => { const s=healthSummaryData(); return section('健康摘要',
+        `<div class="health-mini-grid"><div><small>最近體重</small><strong>${s.latestWeight?`${s.latestWeight.weight} kg`:'—'}</strong></div><div><small>本週運動</small><strong>${s.workoutMinutes} 分鐘</strong></div><div><small>今日飲水</small><strong>${s.water.toLocaleString()} ml</strong></div></div><button class="text-button" data-go="health">查看健康紀錄 →</button>`, '尚無健康資料'); })()
     };
     const order = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
     return `<div class="dashboard-tools"><button data-act="dashboardSettings">自訂首頁</button></div>` + order.filter(k => widgets[k] !== undefined).map(k => widgets[k]).join('');
@@ -672,13 +763,28 @@ function quickCaptureDialog() {
       <button type="button" data-qcap="tasks"><strong>待辦事項</strong><span>需要完成的事情</span></button>
       <button type="button" data-qcap="events"><strong>行程</strong><span>指定日期或時間的活動</span></button>
       <button type="button" data-qcap="notes"><strong>筆記</strong><span>想法、資訊及臨時記錄</span></button>
+      <button type="button" data-qcap="health"><strong>健康紀錄</strong><span>體重、運動、睡眠或飲水</span></button>
     </div><div class="actions"><button type="button" class="cancel">取消</button></div>`;
   $('#form').onsubmit = null;
   $('#form .cancel').onclick = () => $('#dlg').close();
   $('#dlg').showModal();
 }
+
+function healthQuickDialog() {
+  $('#form').innerHTML = `<h2>新增健康紀錄</h2><p class="mut">選擇要記錄的項目。</p>
+    <div class="quick-capture-options">
+      <button type="button" data-health-q="weight"><strong>體重／身體數據</strong><span>體重、腰圍、體脂</span></button>
+      <button type="button" data-health-q="workout"><strong>運動</strong><span>活動類型、時間及距離</span></button>
+      <button type="button" data-health-q="sleep"><strong>睡眠</strong><span>睡眠時數及品質</span></button>
+      <button type="button" data-health-q="water"><strong>飲水</strong><span>記錄飲水量</span></button>
+    </div><div class="actions"><button type="button" class="cancel">取消</button></div>`;
+  $('#form').onsubmit = null;
+  $('#form .cancel').onclick = () => $('#dlg').close();
+  $('#dlg').showModal();
+}
+
 function dashboardSettingsDialog() {
-  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期']];
+  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要']];
   const active = new Set(Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard);
   $('#form').innerHTML = `<h2>自訂首頁</h2><p class="mut">選擇要在「今日」頁面顯示的區塊。取消勾選不會刪除資料。</p>
     ${choices.map(([id,label])=>`<label class="widget-choice"><input type="checkbox" name="widget" value="${id}" ${active.has(id)?'checked':''}>${label}</label>`).join('')}
@@ -691,7 +797,7 @@ function dashboardSettingsDialog() {
   $('#dlg').showModal();
 }
 
-const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', more: '備份' };
+const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康', more: '備份' };
 const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   $('#title').textContent = TITLES[tab];
@@ -746,7 +852,12 @@ const ACTIONS = {
         const okList = a => Array.isArray(a) && a.every(x => x && typeof x.id === 'string');
         if (!okList(restored.tasks) || !okList(restored.notes) || !LISTS.every(k => restored[k] === undefined || okList(restored[k]))) throw 0;
         if (!(restored.events || []).every(e => typeof e.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.startDate))) throw 0;
-        if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => ['backup','capture','tasks','events','habits','dates'].includes(x)))) throw 0;
+        if (!(restored.healthRecords || []).every(r => ['weight','workout','sleep','water'].includes(r.type) && /^\d{4}-\d{2}-\d{2}$/.test(r.date)
+          && (r.type !== 'weight' || Number.isFinite(Number(r.weight)))
+          && (r.type !== 'workout' || Number.isFinite(Number(r.duration)))
+          && (r.type !== 'sleep' || Number.isFinite(Number(r.hours)))
+          && (r.type !== 'water' || Number.isFinite(Number(r.amount))))) throw 0;
+        if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => ['backup','capture','tasks','events','habits','dates','healthSummary'].includes(x)))) throw 0;
         if (!(restored.lists || []).every(l => okList(l.items)) || !(restored.habits || []).every(h => Array.isArray(h.log))
           || !(restored.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) throw 0;
         if (!confirm('匯入會取代目前手機上的全部資料，確定？')) return;
@@ -763,8 +874,9 @@ const go = e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dat
 $('#nav').onclick = go;
 $('header').onclick = go;
 $('#form').onclick = e => {
-  const b = e.target.closest('[data-qcap]');
-  if (b) { const type = b.dataset.qcap; $('#dlg').close(); edit(type); }
+  const b = e.target.closest('[data-qcap],[data-health-q]');
+  if (b?.dataset.qcap) { const type = b.dataset.qcap; $('#dlg').close(); if (type === 'health') healthQuickDialog(); else edit(type); }
+  else if (b?.dataset.healthQ) { const type=b.dataset.healthQ; $('#dlg').close(); healthAddDialog(type); }
 };
 $('#fab').onclick = () => quickCaptureDialog();
 function itemAction(action, listId, id) {
@@ -790,13 +902,15 @@ $('#main').oninput = e => {
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
 };
 $('#main').onclick = e => {
-  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal],[data-cal-shift],[data-cal-mode],[data-cal-day],[data-open-entry]');
+  const el = e.target.closest('[data-check],[data-edit],[data-act],[data-go],[data-note],[data-add],[data-habit],[data-item],[data-cal],[data-cal-shift],[data-cal-mode],[data-cal-day],[data-open-entry],[data-health-add],[data-health-edit]');
   if (!el) return;
   const d = el.dataset;
   if (d.calShift) shiftCalendar(Number(d.calShift));
   else if (d.calMode) { calendarMode = d.calMode; render(); }
   else if (d.calDay) { calendarSelected = d.calDay; calendarCursor = parse(d.calDay); render(); }
   else if (d.openEntry) edit(({task:'tasks',event:'events',date:'dates'})[d.openEntry], d.id);
+  else if (d.healthAdd) healthAddDialog(d.healthAdd);
+  else if (d.healthEdit) { const record=db.healthRecords.find(x=>x.id===d.healthEdit); if(record) healthAddDialog(record.type,record.id); }
   else if (d.cal) calendarDialog(d.cal);
   else if (d.add) edit(d.add);
   else if (d.habit) { toggleDay(db.habits.find(h => h.id === d.habit), d.day); save(); render(); }
