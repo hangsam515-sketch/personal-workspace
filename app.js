@@ -28,6 +28,7 @@ let sessionTimer = null;
 let sessionListenersInstalled = false;
 let db = EMPTY();
 let tab = 'today';
+let planSection = 'calendar';
 let dataKey = null;
 let vaultMeta = null;
 let saveQueue = Promise.resolve();
@@ -1017,6 +1018,10 @@ function manageDataView() {
 }
 
 const VIEWS = {
+  plan() {
+    const sections = [['calendar','行事曆'],['tasks','待辦'],['lists','清單'],['life','生活']];
+    return `<div class="page-intro"><div><p class="eyebrow">PLAN & ROUTINE</p><h2 class="page-heading">安排與日常</h2><p class="mut">集中管理行程、待辦、清單與生活習慣。</p></div></div><div class="plan-switcher" role="tablist">${sections.map(([key,label])=>`<button role="tab" aria-selected="${planSection===key}" class="${planSection===key?'selected':''}" data-plan-section="${key}">${label}</button>`).join('')}</div><div class="plan-content">${VIEWS[planSection]()}</div>`;
+  },
   calendar() { return calendarView(); },
   health() { return healthView(); },
   vault() { return documentsView(); },
@@ -1074,13 +1079,19 @@ const VIEWS = {
   manage() { return manageDataView(); },
   finance() { return financeView(); },
   more() {
-    return section('簡易記賬', `<p class="mut">快速記錄日常收入及支出，查看每月結餘與支出分類。</p><button class="primary" data-go="finance">開啟簡易記賬</button>`)
-      + section('資料管理', `<p class="mut">集中搜尋、封存資料及管理回收桶。封存不會刪除資料；回收桶資料可還原或永久刪除。</p><button class="primary" data-go="manage">開啟資料管理</button>`)
-      + section('安全與解鎖', `<p class="mut">日常使用 6 位數 PIN 快速解鎖。Owner Master Password 仍是主要憑證；Recovery Key 用於緊急恢復。</p>
-      <div class="row"><button class="primary" data-act="changePin">設定／更改 PIN</button></div>`)
-      + section('備份與匯出', `<p class="mut">資料以 AES-256-GCM 加密儲存在本機。匯出檔亦為加密備份；清除網站資料前請先匯出。上次匯出：${esc(db.lastBackup) || '從未'}</p>
-      <div class="row"><button class="primary" data-act="backup">匯出加密備份</button><button data-act="restore">匯入備份</button></div>`)
-      + section('自動加密備份', '<p class="mut">保留最近 14 份本機加密快照。</p><div id="auto-backups"><p class="mut">載入中…</p></div>');
+    return `<div class="page-intro tools-intro"><div><p class="eyebrow">WORKSPACE</p><h2 class="page-heading">工具與設定</h2><p class="mut">管理個人資料、健康、文件與工作臺安全。</p></div></div>
+      <section class="tool-section"><div class="tool-section-head"><h2>個人管理</h2><span>PERSONAL</span></div><div class="tool-grid">
+        <button class="tool-card" data-go="finance"><span class="tool-icon finance-icon">↗</span><span><strong>簡易記賬</strong><small>收入、支出與每月結餘</small></span><b>›</b></button>
+        <button class="tool-card" data-go="health"><span class="tool-icon health-icon">＋</span><span><strong>健康紀錄</strong><small>體重、運動、睡眠與飲水</small></span><b>›</b></button>
+        <button class="tool-card" data-go="vault"><span class="tool-icon vault-icon">▤</span><span><strong>文件保險庫</strong><small>文件、附件與到期提醒</small></span><b>›</b></button>
+        <button class="tool-card" data-go="manage"><span class="tool-icon manage-icon">⌕</span><span><strong>資料管理</strong><small>搜尋、封存及回收桶</small></span><b>›</b></button>
+      </div></section>
+      <section class="tool-section"><div class="tool-section-head"><h2>安全與備份</h2><span>SECURITY</span></div><div class="settings-panel">
+        <div class="settings-row"><div><strong>安全與解鎖</strong><small>管理 6 位數 PIN</small></div><button class="subtle-btn" data-act="changePin">設定 PIN <b>›</b></button></div>
+        <div class="settings-row"><div><strong>加密備份</strong><small>匯出或還原工作臺資料</small></div><div class="inline-actions"><button class="subtle-btn" data-act="backup">匯出</button><button class="subtle-btn" data-act="restore">匯入</button></div></div>
+        <div class="settings-row backup-status"><div><strong>自動加密備份</strong><small>保留最近 14 份本機快照</small></div><span class="status-dot">已啟用</span></div>
+        <div id="auto-backups"><p class="mut">載入中…</p></div>
+      </div></section>`;
   }
 };
 
@@ -1194,14 +1205,15 @@ function dashboardSettingsDialog() {
   $('#dlg').showModal();
 }
 
-const TITLES = { today: '今日', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康', vault: '文件保險庫', more: '更多', manage: '資料管理', finance: '簡易記賬' };
+const TITLES = { today: '今日', plan: '安排', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康紀錄', vault: '文件保險庫', more: '工具與設定', manage: '資料管理', finance: '簡易記賬' };
 const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
   $('#fab').hidden = false;
-  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  const activeTab = ['calendar','tasks','lists','life'].includes(tab) ? 'plan' : (['today','notes','more'].includes(tab) ? tab : 'more');
+  document.querySelectorAll('#nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab));
   if (tab === 'more' && dataKey) refreshBackupList();
 }
 
@@ -1303,7 +1315,7 @@ const ACTIONS = {
 const go = e => {
   if (e.target.closest('[data-lock-now]')) { lockVault('你已手動鎖定個人工作臺。'); return; }
   const b = e.target.closest('[data-tab]');
-  if (b) { tab = b.dataset.tab; render(); scrollTo(0, 0); }
+  if (b) { tab = b.dataset.tab; if (tab === 'plan' && !['calendar','tasks','lists','life'].includes(planSection)) planSection='calendar'; render(); scrollTo(0, 0); }
 };
 $('#nav').onclick = go;
 $('header').onclick = go;
@@ -1314,7 +1326,7 @@ $('#form').onclick = e => {
   else if (b?.dataset.qcap) { const type = b.dataset.qcap; $('#dlg').close(); if (type === 'health') healthQuickDialog(); else if (type === 'documents') documentDialog(); else edit(type); }
   else if (b?.dataset.healthQ) { const type=b.dataset.healthQ; $('#dlg').close(); healthAddDialog(type); }
 };
-$('#fab').onclick = () => quickCaptureDialog();
+$('#fab').onclick = () => { if(tab==='finance') financeDialog(); else if(tab==='health') healthQuickDialog(); else if(tab==='vault') documentDialog(); else if(['calendar','tasks','lists','life'].includes(tab)) edit(({calendar:'events',tasks:'tasks',lists:'lists',life:'dates'})[tab]); else quickCaptureDialog(); };
 function itemAction(action, listId, id) {
   const l = db.lists.find(x => x.id === listId);
   const before = l.items.map(x => ({ ...x }));
@@ -1341,6 +1353,8 @@ $('#main').oninput = e => {
 };
 $('#main').onchange = e => { if (e.target.id === 'doc-category') { documentCategory=e.target.value; $('#main').innerHTML=documentsView(); } if (e.target.id === 'finance-month') { financeMonth=e.target.value||today().slice(0,7); $('#main').innerHTML=financeView(); } };
 $('#main').onclick = e => {
+  const planBtn=e.target.closest('[data-plan-section]');
+  if(planBtn){planSection=planBtn.dataset.planSection;tab='plan';render();return;}
   const manageBtn=e.target.closest('[data-manage-action],[data-manage-mode]');
   if(manageBtn){ const d=manageBtn.dataset; if(d.manageMode){manageMode=d.manageMode;render();} else if(d.manageAction==='archive')moveToArchive(d.type,d.id); else if(d.manageAction==='trash')moveToRecycle(d.type,d.id); else if(d.manageAction==='restore')restoreManaged(d.type,d.id); else if(d.manageAction==='purge')permanentDelete(d.type,d.id); return; }
   const financeEdit=e.target.closest('[data-finance-edit]');
@@ -1364,7 +1378,7 @@ $('#main').onclick = e => {
   else if (d.habit) { toggleDay(db.habits.find(h => h.id === d.habit), d.day); save(); render(); }
   else if (d.item) itemAction(d.item, d.list, d.id);
   else if (d.note) noteAction(d.note, d.id);
-  else if (d.go) { tab = d.go; render(); }
+  else if (d.go) { tab = d.go; if(['calendar','tasks','lists','life'].includes(tab)) planSection=tab; render(); }
   else if (d.act) ACTIONS[d.act]();
   else if (d.edit) edit(d.edit, d.id);
   else {

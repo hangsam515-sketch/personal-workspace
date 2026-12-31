@@ -178,3 +178,25 @@ This release adds a lightweight personal income and expense journal. It is inten
 - The button opens the existing More page, where Simple Finance, Data Management, Security & Unlock, and Backup & Export are available.
 - Replaced the previous ambiguous unlabeled download icon.
 - Service Worker cache name: `workbench-v15-more-navigation`.
+
+
+## V1.4 — Professional UI & Navigation Refresh (2026-12-31)
+
+### Navigation redesign
+- Reduced the persistent bottom navigation from eight items to four: Today, Plan, Notes, and Tools.
+- Removed the separate top-right More shortcut; Tools is now a primary bottom navigation destination.
+- Added a Plan hub with four compact sub-sections: Calendar, Tasks, Lists, and Life (important dates and habits). Existing records and data models are unchanged.
+- Grouped Simple Finance, Health & Fitness, Document Vault, and Data Management in the Tools hub.
+- Grouped PIN settings, encrypted backup/restore, and automatic local snapshots in the Tools hub.
+- Existing direct links to Calendar, Tasks, Lists, Life, Health, Vault, Finance, and Data Management remain functional. The selected bottom navigation item correctly reflects the Plan group for its sub-pages.
+
+### Visual refresh
+- Refined typography, spacing, surfaces, card hierarchy, focus states, and mobile-safe navigation.
+- Added a two-column Tools grid that collapses to one column on very narrow screens.
+- Kept the existing dark default and light theme support.
+- Made the floating add action context-aware for Finance, Health, and Document Vault.
+
+### Compatibility and validation
+- No application data schema changes or data migration.
+- Existing encrypted storage, PIN, Recovery Key, Session Unlock, backup/restore, and module logic are preserved.
+- Service Worker cache name: `workbench-v16-professional-navigation`.
