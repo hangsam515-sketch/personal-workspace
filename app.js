@@ -1070,7 +1070,12 @@ const VIEWS = {
   },
   life() {
     const dates = [...activeRecords('dates')].sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
-    return section('重要日期', dates.map(dateCard).join(''), '生日、路稅、保險到期都可以記在這裡', 'dates')
+    return `<section class="life-hub"><div class="section-heading"><div><p class="eyebrow">PERSONAL LIFE</p><h2>生活管理</h2><p class="mut">個人財務、健康與重要文件，集中在這裡。</p></div></div><div class="life-shortcuts">
+      <button class="life-shortcut" data-go="finance"><span class="shortcut-symbol finance-symbol">$</span><span><strong>簡易記賬</strong><small>收入、支出與每月結餘</small></span><b>›</b></button>
+      <button class="life-shortcut" data-go="health"><span class="shortcut-symbol health-symbol">＋</span><span><strong>健康紀錄</strong><small>體重、運動、睡眠與飲水</small></span><b>›</b></button>
+      <button class="life-shortcut" data-go="vault"><span class="shortcut-symbol vault-symbol">▤</span><span><strong>文件保險庫</strong><small>重要文件、附件及到期提醒</small></span><b>›</b></button>
+      </div></section>`
+      + section('重要日期', dates.map(dateCard).join(''), '生日、路稅、保險到期都可以記在這裡', 'dates')
       + section('習慣打卡', activeRecords('habits').map(habitCard).join(''), '例如運動、閱讀', 'habits');
   },
   notes() {
@@ -1079,19 +1084,14 @@ const VIEWS = {
   manage() { return manageDataView(); },
   finance() { return financeView(); },
   more() {
-    return `<div class="page-intro tools-intro"><div><p class="eyebrow">WORKSPACE</p><h2 class="page-heading">工具與設定</h2><p class="mut">管理個人資料、健康、文件與工作臺安全。</p></div></div>
-      <section class="tool-section"><div class="tool-section-head"><h2>個人管理</h2><span>PERSONAL</span></div><div class="tool-grid">
-        <button class="tool-card" data-go="finance"><span class="tool-icon finance-icon">↗</span><span><strong>簡易記賬</strong><small>收入、支出與每月結餘</small></span><b>›</b></button>
-        <button class="tool-card" data-go="health"><span class="tool-icon health-icon">＋</span><span><strong>健康紀錄</strong><small>體重、運動、睡眠與飲水</small></span><b>›</b></button>
-        <button class="tool-card" data-go="vault"><span class="tool-icon vault-icon">▤</span><span><strong>文件保險庫</strong><small>文件、附件與到期提醒</small></span><b>›</b></button>
-        <button class="tool-card" data-go="manage"><span class="tool-icon manage-icon">⌕</span><span><strong>資料管理</strong><small>搜尋、封存及回收桶</small></span><b>›</b></button>
-      </div></section>
-      <section class="tool-section"><div class="tool-section-head"><h2>安全與備份</h2><span>SECURITY</span></div><div class="settings-panel">
-        <div class="settings-row"><div><strong>安全與解鎖</strong><small>管理 6 位數 PIN</small></div><button class="subtle-btn" data-act="changePin">設定 PIN <b>›</b></button></div>
-        <div class="settings-row"><div><strong>加密備份</strong><small>匯出或還原工作臺資料</small></div><div class="inline-actions"><button class="subtle-btn" data-act="backup">匯出</button><button class="subtle-btn" data-act="restore">匯入</button></div></div>
-        <div class="settings-row backup-status"><div><strong>自動加密備份</strong><small>保留最近 14 份本機快照</small></div><span class="status-dot">已啟用</span></div>
+    return `<div class="page-intro tools-intro"><div><p class="eyebrow">WORKSPACE SETTINGS</p><h2 class="page-heading">管理與設定</h2><p class="mut">集中管理資料、安全及備份。</p></div></div>
+      <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">⌕</span><div><strong>資料管理</strong><small>搜尋、封存及還原工作臺資料</small></div></div><button class="admin-link" data-go="manage"><span>開啟資料管理</span><b>›</b></button></section>
+      <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">◇</span><div><strong>安全與備份</strong><small>保護及保存你的個人資料</small></div></div>
+        <div class="admin-row"><div><strong>Owner PIN</strong><small>管理 6 位數快速解鎖 PIN</small></div><button class="subtle-btn" data-act="changePin">管理 <b>›</b></button></div>
+        <div class="admin-row"><div><strong>加密備份</strong><small>匯出或還原工作臺資料</small></div><div class="inline-actions"><button class="subtle-btn" data-act="backup">匯出</button><button class="subtle-btn" data-act="restore">匯入</button></div></div>
+        <div class="admin-row backup-status"><div><strong>自動加密備份</strong><small>保留最近 14 份本機快照</small></div><span class="status-dot">已啟用</span></div>
         <div id="auto-backups"><p class="mut">載入中…</p></div>
-      </div></section>`;
+      </section>`;
   }
 };
 
@@ -1212,7 +1212,7 @@ function render() {
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
   $('#fab').hidden = false;
-  const activeTab = ['calendar','tasks','lists','life'].includes(tab) ? 'plan' : (['today','notes','more'].includes(tab) ? tab : 'more');
+  const activeTab = ['plan','calendar','tasks','lists','life','finance','health','vault'].includes(tab) ? 'plan' : (['today','notes','more'].includes(tab) ? tab : 'more');
   document.querySelectorAll('#nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab));
   if (tab === 'more' && dataKey) refreshBackupList();
 }
