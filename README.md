@@ -1,4 +1,4 @@
-# Personal Workspace — Document Vault V1.0
+# Personal Workspace — Integrated Release V1.1
 
 This release is built on the previously accepted Personal Workspace Secure Storage V1.0 and Health & Fitness V1.0.
 
@@ -92,3 +92,82 @@ This release is built on the previously accepted Personal Workspace Secure Stora
 7. Export encrypted backup and confirm the backup metadata does not contain a PIN wrapping credential.
 8. Restore backup using Master Password or Recovery Key, then configure a local PIN if desired.
 9. Verify refresh-safe session restore, 5-minute background lock, 15-minute idle lock, manual lock, and all existing modules.
+
+
+## Integrated Regression Update V1.1
+
+- Preserves Calendar & Schedule, Health & Fitness, Document Vault, Quick Capture V2.0, Dashboard V2.0, Session Unlock V1.0, and Owner PIN Unlock V1.0 in one integrated build.
+- Fixed encrypted backup restore validation to accept the `upcomingEvents` and `recentNotes` Dashboard widgets introduced in Dashboard V2.0. Previously, a valid backup containing either widget could be rejected.
+- Added validation for Dashboard widget density settings (`standard` / `compact`) and known widget identifiers.
+- Updated Service Worker cache to `workbench-v12-integration-regression`.
+
+### Regression acceptance checklist
+1. Unlock with the existing six-digit PIN and with Owner Master Password fallback.
+2. Confirm the same-tab refresh session and the 5-minute background / 15-minute inactivity lock rules.
+3. Create, edit, and view calendar events; verify document expiry dates appear in Calendar.
+4. Create and edit weight, workout, sleep, and water records; verify Dashboard health summary.
+5. Create a document with a small PDF/image attachment; download it and verify expiry alerts.
+6. Create a Note, Task, and Event through Quick Capture.
+7. Enable, reorder, and resize Upcoming Events and Recent Notes Dashboard widgets.
+8. Export an encrypted backup containing both new widgets, then restore it and verify the Dashboard configuration and all records.
+9. Restore a backup on another browser profile using Master Password or Recovery Key, then configure a local PIN if desired.
+10. Verify existing data remains available after deployment; do not clear IndexedDB or browser site data.
+
+## V1.2 — Data Management (2026-12-31)
+
+This release adds local encrypted data management while preserving the existing vault, PIN unlock, session lock, modules, and backup format.
+
+### Added
+- Central Data Management screen, accessible from More → Data Management.
+- Cross-module search across tasks, notes, lists, list items, important dates, habits, events, health records, and documents.
+- Archive and restore for primary records; archived records are hidden from normal module views and dashboard summaries.
+- Recycle Bin with restore and permanent deletion.
+- Deleting list items moves them to the Recycle Bin; completed list items cleared in bulk are also soft-deleted.
+- Document attachments and previous attachment versions remain attached to the document while it is archived or in the Recycle Bin.
+- Archive / deletion timestamps are stored inside the encrypted application data and are included in encrypted backups.
+
+### Data safety
+- Archive and Recycle Bin operations do not remove the record payload.
+- Permanent deletion is available only from the Recycle Bin and requires confirmation.
+- Existing backups remain compatible; records without archive/deletion timestamps are treated as active.
+- The Recycle Bin is local to the encrypted vault and is not a separate unencrypted store.
+
+### Validation performed
+- JavaScript syntax checks for `app.js` and `sw.js`.
+- Data lifecycle tests for archive, restore, recycle, list-item recycle/restore, and permanent deletion.
+- Static checks for management controls, record status fields, and Service Worker cache version.
+
+Real-device end-to-end testing is still required for navigation, search interaction, module visibility, and backup/restore in the target browser/PWA.
+
+## V1.3 — Simple Finance V1.0 (2026-12-31)
+
+This release adds a lightweight personal income and expense journal. It is intentionally not a full accounting or account-balance system.
+
+### Added
+- A Simple Finance screen accessible from More → Simple Finance.
+- Income and expense entries with date, amount in MYR, category, and optional note.
+- Default income categories: salary, side/business income, investment income, refund/subsidy, and other income.
+- Default expense categories: food, transport, shopping, bills/utilities, insurance, entertainment, healthcare, education, travel, and other expenses.
+- Monthly income, expense, and net balance summary.
+- Monthly expense totals grouped by category.
+- Transaction edit and soft-delete actions.
+- Finance transactions are included in Data Management search, Archive, Recycle Bin, and encrypted JSON backup/restore.
+
+### Scope boundaries
+- No cash, bank, or e-wallet account balances.
+- No transfers, credit cards, budgets, recurring transactions, or investment valuation.
+- Amounts are stored as integer cents to avoid floating-point accumulation errors.
+- This module is a simple cashflow journal and does not modify existing Pocket Ledger or any other accounting data.
+
+### Data compatibility and security
+- Finance records are stored inside the existing encrypted application payload using the existing AES-256-GCM data key.
+- Existing data without a `financeTransactions` collection remains compatible; the collection is initialized as empty when loaded.
+- Finance records are included in encrypted backups and are validated on restore.
+- Deleting a transaction moves it to the existing encrypted Recycle Bin; permanent deletion remains available through Data Management.
+- Service Worker cache name: `workbench-v14-simple-finance`.
+
+### Validation performed
+- JavaScript syntax checks for `app.js` and `sw.js`.
+- Static checks for Finance navigation, entry validation, monthly summaries, archive/recycle integration, and backup validation.
+- Functional logic checks for monthly totals, category totals, and legacy backup compatibility.
+- Real-device end-to-end testing remains required for transaction entry/edit/delete, month filtering, and encrypted backup/restore.

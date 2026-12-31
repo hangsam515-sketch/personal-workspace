@@ -194,3 +194,43 @@ a.button.primary{background:var(--acc);color:var(--onacc);font-weight:600}
 .pin-pad button:disabled{opacity:.45}
 .pin-pad button:nth-child(10),.pin-pad button:nth-child(12){font-size:13px}
 .pin-card>.text-button{display:block;width:auto;margin:8px auto 0;padding:8px 10px;border:0;background:transparent;color:var(--acc);font-size:13px}
+
+/* Data management: search, archive and recycle bin */
+#manage-search{margin:10px 0 12px;border-radius:12px;background:var(--card)}
+.manage-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:8px 0 14px}
+.manage-tabs button{padding:10px 6px;font-size:12px;border:1px solid var(--line);background:var(--card);border-radius:12px}
+.manage-tabs button.selected{background:var(--soft);border-color:var(--acc);color:var(--acc);font-weight:750}
+.manage-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 2px;border-bottom:1px solid var(--line)}
+.manage-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:4px}
+.manage-copy strong{font-size:13px;overflow-wrap:anywhere}
+.manage-copy small{font-size:11px;color:var(--mut)}
+.manage-actions{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:wrap}
+.manage-actions button{padding:7px 9px;font-size:11px;white-space:nowrap}
+.manage-actions .danger-text{color:var(--bad,var(--warn));border-color:var(--line)}
+@media(max-width:390px){.manage-row{align-items:flex-start;flex-direction:column}.manage-actions{width:100%;justify-content:flex-start}.manage-actions button{flex:1}}
+
+
+/* Simple Finance V1.0 */
+.finance-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:8px 0 14px}
+.finance-heading>div{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:0}
+.finance-heading>div p{margin:0}
+.finance-month-label{width:132px;flex:none;margin:0;font-size:11px}
+.finance-month-label input{padding:9px 7px;font-size:14px}
+.finance-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0 18px}
+.finance-summary article{min-width:0;padding:13px;border:1px solid var(--line);border-radius:15px;background:var(--card)}
+.finance-summary article small{display:block;color:var(--mut);font-size:11px}
+.finance-summary article strong{display:block;margin-top:5px;font-size:18px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.finance-summary .finance-net{grid-column:1/-1}
+.finance-summary .finance-net strong{font-size:22px}
+.finance-amount.income,.finance-summary .income{color:#45bd91}
+.finance-amount.expense,.finance-summary .expense{color:var(--bad)}
+.finance-category-row{display:flex;justify-content:space-between;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}
+.finance-category-row strong{font-variant-numeric:tabular-nums}
+.finance-transaction{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:11px 2px;border-bottom:1px solid var(--line)}
+.finance-transaction-copy{display:flex;flex-direction:column;min-width:0;gap:3px}
+.finance-transaction-copy strong{font-size:13px;overflow-wrap:anywhere}
+.finance-transaction-copy small{font-size:11px;color:var(--mut);overflow-wrap:anywhere}
+.finance-amount{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.finance-transaction-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:6px}
+.finance-transaction-actions button{padding:5px 10px;font-size:11px}
+@media(max-width:360px){.finance-heading{align-items:stretch;flex-direction:column}.finance-month-label{width:100%}}
