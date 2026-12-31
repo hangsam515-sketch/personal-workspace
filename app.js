@@ -1,7 +1,7 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], dashboard: ['backup','capture','tasks','events','upcomingEvents','habits','dates','healthSummary','documentAlerts','recentNotes'], draft: '', lastBackup: '' });
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], dashboard: ['backup','todayOverview','capture','tasks','events','financeOverview','healthSummary','documentAlerts','recentNotes'], dashboardV2Migrated: true, draft: '', lastBackup: '' });
 const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords', 'documents', 'financeTransactions'];
 const activeRecords = key => (db[key] || []).filter(x => !x.archivedAt && !x.deletedAt);
 const managedRecordLabel = (key, x) => ({tasks:x.title,notes:x.text,lists:x.name,dates:x.title,habits:x.name,events:x.title,healthRecords:({weight:'體重紀錄',workout:'運動紀錄',sleep:'睡眠紀錄',water:'飲水紀錄'}[x.type]||'健康紀錄'),documents:x.name,financeTransactions:`${x.category || '記賬'}${x.note ? ' · '+x.note : ''}`,listItems:x.text}[key] || '資料');
@@ -1033,6 +1033,12 @@ const VIEWS = {
     const widgets = {
       backup: stale ? `<div class="card"><div class="body warn" data-go="more">${db.lastBackup ? '超過 7 天未備份' : '尚未備份過資料'}，點這裡匯出</div></div>` : '',
       capture: capture(1),
+      todayOverview: (() => {
+        const todayEvents = activeRecords('events').filter(e => eventOccursOn(e, today())).length;
+        const dueTasks = activeRecords('tasks').filter(t => !t.done && (!t.due || diffDays(t.due) <= 0)).length;
+        const expiringDocs = documentAlerts().filter(d => diffDays(d.expiryDate) <= 30).length;
+        return `<section class="dashboard-overview"><div class="dashboard-overview-head"><div><p class="eyebrow">YOUR DAY</p><h2>今日概覽</h2></div><span>${new Date().toLocaleDateString('zh-TW',{month:'numeric',day:'numeric',weekday:'short'})}</span></div><div class="dashboard-overview-grid"><button data-go="calendar"><small>今日行程</small><strong>${todayEvents}</strong><span>項安排</span></button><button data-go="tasks"><small>待辦事項</small><strong>${dueTasks}</strong><span>項待處理</span></button><button data-go="vault"><small>文件提醒</small><strong>${expiringDocs}</strong><span>30 天內到期</span></button></div></section>`;
+      })(),
       tasks: section('今天要做', tasks.map(taskCard).join(''), '沒有到期事項'),
       events: section('今日行程', activeRecords('events').filter(e => eventOccursOn(e, today())).sort((a,b) => (a.startTime || '99:99').localeCompare(b.startTime || '99:99')).map(e => calendarEntryCard({kind:'event', id:e.id, title:e.title, time:e.startTime || '', category:e.category, repeat:e.repeat})).join(''), '沒有安排行程'),
       habits: section('習慣打卡', activeRecords('habits').map(habitCard).join(''), '到「生活」頁新增習慣'),
@@ -1052,6 +1058,23 @@ const VIEWS = {
       recentNotes: (() => {
         const items=activeRecords('notes').slice().sort((a,b)=>(b.created||0)-(a.created||0)).slice(0,3);
         return section('最近筆記', items.map(n=>`<article class="recent-note"><div class="body" data-edit="notes" data-id="${esc(n.id)}">${esc(n.text).slice(0,150).replace(/\n/g,'<br>')}</div><small class="mut">${when(n.created)}</small></article>`).join('') + `<button class="text-button" data-go="notes">查看全部筆記 →</button>`, '尚無筆記');
+      })(),
+      financeOverview: (() => {
+        const month = today().slice(0,7);
+        const rows = activeRecords('financeTransactions').filter(x=>String(x.date||'').slice(0,7)===month);
+        const income = rows.filter(x=>x.type==='income').reduce((n,x)=>n+(Number(x.amountCents)||0),0);
+        const expense = rows.filter(x=>x.type==='expense').reduce((n,x)=>n+(Number(x.amountCents)||0),0);
+        const categories = {};
+        rows.filter(x=>x.type==='expense').forEach(x=>categories[x.category]=(categories[x.category]||0)+(Number(x.amountCents)||0));
+        const top = Object.entries(categories).sort((a,b)=>b[1]-a[1]).slice(0,3);
+        const max = top.length ? top[0][1] : 1;
+        const bars = top.map(([name,total])=>{const level=Math.max(10,Math.ceil(total/max*10)*10);return `<div class=\"dashboard-finance-category\"><div><span>${esc(name)}</span><strong>${financeMoney(total)}</strong></div><i><b class=\"bar-${level}\"></b></i></div>`;}).join('');
+        return `<section class=\"dashboard-finance card-block\"><div class=\"dashboard-section-head\"><div><p class=\"eyebrow\">PERSONAL FINANCE</p><h2>本月財務</h2></div><button class=\"text-button\" data-go=\"finance\">查看記賬 →</button></div><div class=\"dashboard-finance-totals\"><div><small>收入</small><strong class=\"income\">${financeMoney(income)}</strong></div><div><small>支出</small><strong class=\"expense\">${financeMoney(expense)}</strong></div><div><small>結餘</small><strong class=\"${income-expense<0?'expense':'income'}\">${income-expense<0?'− ':''}${financeMoney(income-expense)}</strong></div></div>${bars?`<div class=\"dashboard-finance-categories\"><small>主要支出分類</small>${bars}</div>`:'<p class=\"mut dashboard-empty-hint\">本月尚無支出紀錄。</p>'}</section>`;
+      })(),
+      weekAtGlance: (() => {
+        const days = Array.from({length:7},(_,i)=>{const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()+i);const key=iso(d);return {key,label:i===0?'今':i===1?'明':d.toLocaleDateString('zh-TW',{weekday:'short'}),count:activeRecords('events').filter(e=>eventOccursOn(e,key)).length};});
+        const max = Math.max(1,...days.map(d=>d.count));
+        return `<section class=\"dashboard-week card-block\"><div class=\"dashboard-section-head\"><div><p class=\"eyebrow\">NEXT 7 DAYS</p><h2>未來一週</h2></div><button class=\"text-button\" data-go=\"calendar\">開啟行事曆 →</button></div><div class=\"dashboard-week-bars\">${days.map(d=>{const level=d.count?Math.max(10,Math.ceil(d.count/max*10)*10):0;return `<button data-go=\"calendar\" aria-label=\"${d.key}，${d.count} 項行程\"><span class=\"week-bar-track\"><i class=\"bar-height-${level}\"></i></span><strong>${d.count||'·'}</strong><small>${d.label}</small></button>`;}).join('')}</div></section>`;
       })()
     };
     const order = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
@@ -1160,7 +1183,7 @@ function healthQuickDialog() {
 }
 
 function dashboardSettingsDialog() {
-  const choices = [['backup','備份提醒'],['capture','快速筆記'],['tasks','今日待辦'],['events','今日行程'],['upcomingEvents','未來 7 天行程'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要'],['documentAlerts','文件到期提醒'],['recentNotes','最近筆記']];
+  const choices = [['backup','備份提醒'],['capture','快速筆記'],['todayOverview','今日概覽'],['tasks','今日待辦'],['events','今日行程'],['upcomingEvents','未來 7 天行程清單'],['weekAtGlance','未來一週圖表'],['financeOverview','本月財務'],['habits','習慣打卡'],['dates','重要日期'],['healthSummary','健康摘要'],['documentAlerts','文件到期提醒'],['recentNotes','最近筆記']];
   const existing = Array.isArray(db.dashboard) ? db.dashboard : EMPTY().dashboard;
   const order = [...existing.filter(k=>choices.some(c=>c[0]===k)), ...choices.map(c=>c[0]).filter(k=>!existing.includes(k))];
   const active = new Set(existing);
@@ -1208,6 +1231,11 @@ function dashboardSettingsDialog() {
 const TITLES = { today: '今日', plan: '安排', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康紀錄', vault: '文件保險庫', more: '工具與設定', manage: '資料管理', finance: '簡易記賬' };
 const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
+  if (tab === 'today' && Array.isArray(db.dashboard) && db.dashboardV2Migrated !== true) {
+    for (const id of ['todayOverview','financeOverview']) if (!db.dashboard.includes(id)) db.dashboard.push(id);
+    db.dashboardV2Migrated = true;
+    save();
+  }
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
@@ -1218,7 +1246,7 @@ function render() {
 }
 
 /* ---------- 匯出匯入 ---------- */
-const DASHBOARD_WIDGET_IDS = new Set(['backup','capture','tasks','events','upcomingEvents','habits','dates','healthSummary','documentAlerts','recentNotes']);
+const DASHBOARD_WIDGET_IDS = new Set(['backup','capture','todayOverview','tasks','events','upcomingEvents','weekAtGlance','financeOverview','habits','dates','healthSummary','documentAlerts','recentNotes']);
 function validateRestoredData(restored) {
   const okList = a => Array.isArray(a) && a.every(x => x && typeof x.id === 'string');
   if (!restored || typeof restored !== 'object' || Array.isArray(restored)) return false;
