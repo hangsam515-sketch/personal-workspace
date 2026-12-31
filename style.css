@@ -19,6 +19,7 @@ button:active{transform:scale(.96)}
 button.primary{background:var(--acc);color:var(--onacc);border-color:var(--acc);font-weight:600}
 svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .iconbtn{width:44px;height:44px;padding:0;display:grid;place-items:center;border-radius:50%}.iconbtn.on{color:var(--acc);background:var(--soft)}
+.more-btn{height:44px;display:flex;align-items:center;justify-content:center;gap:5px;padding:0 12px;border-radius:14px;background:var(--card);color:var(--fg);font-size:13px;font-weight:650;white-space:nowrap}.more-btn svg{width:20px;height:20px}
 .check{width:30px;height:30px;padding:0;border-radius:50%;border:2px solid var(--acc);color:var(--acc);flex:none}
 .capture{padding:8px;text-align:right;margin-bottom:12px}
 .capture textarea{border:0;background:none;resize:vertical;margin:0;text-align:left;outline:0}

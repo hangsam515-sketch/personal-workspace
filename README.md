@@ -171,3 +171,10 @@ This release adds a lightweight personal income and expense journal. It is inten
 - Static checks for Finance navigation, entry validation, monthly summaries, archive/recycle integration, and backup validation.
 - Functional logic checks for monthly totals, category totals, and legacy backup compatibility.
 - Real-device end-to-end testing remains required for transaction entry/edit/delete, month filtering, and encrypted backup/restore.
+
+
+## Navigation correction V1.0.1
+- Added a clearly labelled「更多」button in the top app header.
+- The button opens the existing More page, where Simple Finance, Data Management, Security & Unlock, and Backup & Export are available.
+- Replaced the previous ambiguous unlabeled download icon.
+- Service Worker cache name: `workbench-v15-more-navigation`.
