@@ -1,7 +1,7 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], dashboard: ['backup','todayOverview','capture','tasks','events','financeOverview','healthSummary','documentAlerts','recentNotes'], dashboardV2Migrated: true, draft: '', lastBackup: '' });
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], reminderStates: {}, dashboard: ['backup','todayOverview','capture','tasks','events','financeOverview','healthSummary','documentAlerts','recentNotes'], dashboardV2Migrated: true, draft: '', lastBackup: '' });
 const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords', 'documents', 'financeTransactions'];
 const activeRecords = key => (db[key] || []).filter(x => !x.archivedAt && !x.deletedAt);
 const managedRecordLabel = (key, x) => ({tasks:x.title,notes:x.text,lists:x.name,dates:x.title,habits:x.name,events:x.title,healthRecords:({weight:'體重紀錄',workout:'運動紀錄',sleep:'睡眠紀錄',water:'飲水紀錄'}[x.type]||'健康紀錄'),documents:x.name,financeTransactions:`${x.category || '記賬'}${x.note ? ' · '+x.note : ''}`,listItems:x.text}[key] || '資料');
@@ -880,6 +880,10 @@ function healthView() {
 
 /* ---------- 筆記 ---------- */
 let query = '';
+let globalSearchQuery = '';
+let globalSearchCategory = 'all';
+let globalSearchFrom = '';
+let globalSearchTo = '';
 const when = ms => ms ? new Date(ms).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 const noteCard = n => `<article class="note ${n.pinned ? 'pinned' : ''}">
   <div class="body" data-edit="notes" data-id="${esc(n.id)}">${esc(n.text).replace(/\n/g, '<br>')}</div>
@@ -946,7 +950,7 @@ function habitCard(h) {
 function listCard(l) {
   const items = (l.items||[]).filter(x=>!x.archivedAt&&!x.deletedAt).sort((a, b) => !!a.done - !!b.done);
   const left = items.filter(x => !x.done).length;
-  return `<article class="note"><div class="body title" data-edit="lists" data-id="${esc(l.id)}">${esc(l.name)} <span class="mut">${items.length ? `· 剩 ${left} 項` : ''}</span></div>
+  return `<article class="note" data-list-card="${esc(l.id)}"><div class="body title" data-edit="lists" data-id="${esc(l.id)}">${esc(l.name)} <span class="mut">${items.length ? `· 剩 ${left} 項` : ''}</span></div>
     ${items.map(x => `<div class="item ${x.done ? 'done' : ''}"><button class="check" data-item="toggle" data-list="${esc(l.id)}" data-id="${esc(x.id)}" aria-label="打勾" aria-pressed="${!!x.done}">${x.done ? '✓' : ''}</button>
       <span>${esc(x.text)}</span><button class="x" data-item="remove" data-list="${esc(l.id)}" data-id="${esc(x.id)}" aria-label="刪除">×</button></div>`).join('')}
     <form class="additem" data-list="${esc(l.id)}"><input name="text" placeholder="新增項目" aria-label="新增項目" autocomplete="off" required><button>加入</button></form>
@@ -994,6 +998,74 @@ function financeDialog(id='') {
   $('#dlg').showModal();
 }
 
+/* ---------- Global Search 2.0 ---------- */
+const GLOBAL_SEARCH_TYPES = [
+  ['events','行程'],['tasks','待辦'],['notes','筆記'],['lists','清單'],['dates','重要日期'],
+  ['habits','習慣'],['healthRecords','健康紀錄'],['documents','文件'],['financeTransactions','記賬交易']
+];
+const searchDate = value => {
+  if (!value) return '';
+  if (typeof value === 'number') return iso(new Date(value));
+  const match = String(value).match(/\d{4}-\d{2}-\d{2}/);
+  return match ? match[0] : '';
+};
+const searchHealthDetail = x => {
+  if (x.type === 'weight') return `${x.weight ?? ''} kg ${x.waist ? `腰圍 ${x.waist} cm` : ''} ${x.bodyFat ? `體脂 ${x.bodyFat}%` : ''}`;
+  if (x.type === 'workout') return `${healthActivityLabel[x.activity] || '運動'} ${x.duration ?? ''} 分鐘 ${x.distance ? `${x.distance} km` : ''} ${x.notes || ''}`;
+  if (x.type === 'sleep') return `${x.hours ?? ''} 小時 ${x.quality ? `品質 ${x.quality}/5` : ''} ${x.notes || ''}`;
+  if (x.type === 'water') return `${x.amount ?? ''} ml ${x.notes || ''}`;
+  return x.notes || '';
+};
+function globalSearchIndex() {
+  const rows = [];
+  const add = (key, item, title, detail, date, listId = '') => {
+    if (!item || item.archivedAt || item.deletedAt) return;
+    const typeName = key === 'listItems' ? '清單項目' : (GLOBAL_SEARCH_TYPES.find(x => x[0] === key)?.[1] || '資料');
+    const text = [title, detail, typeName].filter(Boolean).join(' ');
+    rows.push({ key, id: item.id, listId, title: String(title || '未命名資料'), detail: String(detail || ''), date: searchDate(date), typeName, text: text.toLocaleLowerCase() });
+  };
+  for (const x of activeRecords('events')) add('events', x, x.title, [x.notes, x.category, x.startTime, x.endTime, x.repeat].join(' '), x.startDate);
+  for (const x of activeRecords('tasks')) add('tasks', x, x.title, [x.done ? '已完成' : '未完成', x.time, x.repeat].join(' '), x.due);
+  for (const x of activeRecords('notes')) add('notes', x, x.text, x.pinned ? '置頂筆記' : '', x.created);
+  for (const x of activeRecords('lists')) {
+    add('lists', x, x.name, `${(x.items || []).filter(i => !i.archivedAt && !i.deletedAt).length} 個項目`, x.createdAt);
+    for (const item of x.items || []) add('listItems', item, item.text, `清單：${x.name} ${item.done ? '已完成' : '未完成'}`, item.createdAt || x.createdAt, x.id);
+  }
+  for (const x of activeRecords('dates')) add('dates', x, x.title, [x.repeat, x.remind ? `提前 ${x.remind} 天提醒` : ''].join(' '), x.date);
+  for (const x of activeRecords('habits')) add('habits', x, x.name, `連續 ${streak(x)} 天`, x.updatedAt || x.createdAt);
+  for (const x of activeRecords('healthRecords')) add('healthRecords', x, healthTypeLabel[x.type] || '健康紀錄', searchHealthDetail(x), x.date);
+  for (const x of activeRecords('documents')) add('documents', x, x.name, [DOC_CATEGORIES[x.category] || x.category, x.issuer, x.reference, x.notes, x.expiryDate ? `到期 ${x.expiryDate}` : '', x.attachmentName].join(' '), x.expiryDate || x.issueDate || x.createdAt);
+  for (const x of activeRecords('financeTransactions')) add('financeTransactions', x, `${x.category} · ${financeMoney(x.amountCents)}`, [x.type === 'income' ? '收入' : '支出', x.note], x.date);
+  return rows;
+}
+function globalSearchResults() {
+  const tokens = globalSearchQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const rows = globalSearchIndex().filter(x => {
+    if (globalSearchCategory !== 'all' && x.key !== globalSearchCategory && !(globalSearchCategory === 'lists' && x.key === 'listItems')) return false;
+    if (tokens.length && !tokens.every(t => x.text.includes(t))) return false;
+    if (globalSearchFrom && (!x.date || x.date < globalSearchFrom)) return false;
+    if (globalSearchTo && (!x.date || x.date > globalSearchTo)) return false;
+    return true;
+  }).sort((a,b) => (b.date || '').localeCompare(a.date || '') || a.title.localeCompare(b.title, 'zh-Hant'));
+  const shown = rows.slice(0, 100);
+  const body = shown.map(x => `<button class="global-search-result" data-search-open="${esc(x.key)}" data-id="${esc(x.id)}" ${x.listId ? `data-list-id="${esc(x.listId)}"` : ''}>
+    <span class="global-search-result-icon">${({events:'▦',tasks:'✓',notes:'✎',lists:'☷',listItems:'☷',dates:'◷',habits:'↗',healthRecords:'＋',documents:'▤',financeTransactions:'＄'})[x.key] || '•'}</span>
+    <span class="global-search-result-copy"><strong>${esc(x.title)}</strong><small>${esc(x.typeName)}${x.detail ? ` · ${esc(x.detail).slice(0,150)}` : ''}</small></span>
+    <span class="global-search-result-date">${esc(x.date || '無日期')}</span><b>›</b>
+  </button>`).join('');
+  const hint = !globalSearchQuery.trim() && !globalSearchFrom && !globalSearchTo && globalSearchCategory === 'all'
+    ? '最近資料會先顯示在這裡。輸入關鍵字即可搜尋所有模組。'
+    : '搜尋範圍包含使用中的資料；已封存及回收桶資料可在「工具 → 資料管理」查看。';
+  return `<div class="global-search-summary"><strong>${rows.length} 筆結果</strong><small>${rows.length > 100 ? '目前顯示最新 100 筆' : hint}</small></div>${body || '<div class="global-search-empty"><span>⌕</span><strong>找不到符合的資料</strong><small>試試其他關鍵字，或調整分類及日期範圍。</small></div>'}`;
+}
+function globalSearchView() {
+  return `<div class="page-intro"><div><p class="eyebrow">WORKSPACE SEARCH</p><h2 class="page-heading">全域搜尋</h2><p class="mut">一次搜尋行程、筆記、待辦、文件、健康及財務紀錄。</p></div></div>
+    <label class="global-search-field"><span>⌕</span><input id="global-search-input" type="search" autocomplete="off" placeholder="搜尋名稱、備註、分類或內容…" value="${esc(globalSearchQuery)}"><button type="button" data-search-clear aria-label="清除搜尋" ${globalSearchQuery ? '' : 'hidden'}>×</button></label>
+    <div class="global-search-filters"><label>資料類型<select id="global-search-category"><option value="all">所有類型</option>${GLOBAL_SEARCH_TYPES.map(([k,l])=>`<option value="${k}" ${globalSearchCategory===k?'selected':''}>${l}</option>`).join('')}</select></label><div class="global-search-date-filters"><label>開始日期<input id="global-search-from" type="date" value="${esc(globalSearchFrom)}"></label><label>結束日期<input id="global-search-to" type="date" value="${esc(globalSearchTo)}"></label></div></div>
+    <div id="global-search-results">${globalSearchResults()}</div>
+    <p class="health-footnote">搜尋只會讀取已解鎖的本機加密資料。附件目前依文件名稱及附件檔名搜尋，不會掃描 PDF 或圖片內文。封存及回收桶資料不會混入一般搜尋結果。</p>`;
+}
+
 let manageMode = 'all';
 let manageQuery = '';
 const MANAGED_TYPES = ['tasks','notes','lists','dates','habits','events','healthRecords','documents','financeTransactions'];
@@ -1015,6 +1087,79 @@ function manageDataView() {
   const body=rows.map(({key,item,status,label})=>`<article class="manage-row"><div class="manage-copy"><strong>${esc(label||'未命名資料')}</strong><small>${(key==='listItems'?'清單項目':MANAGED_NAMES[key])} · ${status==='trash'?'回收桶':status==='archive'?'已封存':'使用中'}</small></div><div class="manage-actions">${status==='active'?`<button data-manage-action="archive" data-type="${key}" data-id="${esc(item.id)}">封存</button><button data-manage-action="trash" data-type="${key}" data-id="${esc(item.id)}">刪除</button>`:`<button data-manage-action="restore" data-type="${key}" data-id="${esc(item.id)}">還原</button>${status==='archive'?`<button data-manage-action="trash" data-type="${key}" data-id="${esc(item.id)}">移至回收桶</button>`:`<button class="danger-text" data-manage-action="purge" data-type="${key}" data-id="${esc(item.id)}">永久刪除</button>`}`}</div></article>`).join('');
   const allItems=(db.lists||[]).flatMap(l=>l.items||[]); const counts={all:MANAGED_TYPES.reduce((n,k)=>n+activeRecords(k).length,0)+allItems.filter(x=>!x.archivedAt&&!x.deletedAt).length,archive:MANAGED_TYPES.reduce((n,k)=>n+(db[k]||[]).filter(x=>x.archivedAt&&!x.deletedAt).length,0)+allItems.filter(x=>x.archivedAt&&!x.deletedAt).length,trash:MANAGED_TYPES.reduce((n,k)=>n+(db[k]||[]).filter(x=>x.deletedAt).length,0)+allItems.filter(x=>x.deletedAt).length};
   return `<p class="mut">搜尋筆記、待辦、行程、重要日期、習慣、健康紀錄、文件、記賬交易及清單項目。</p><input id="manage-search" type="search" placeholder="搜尋所有資料…" value="${esc(manageQuery)}"><div class="manage-tabs">${[['all','使用中'],['archive','封存'],['trash','回收桶']].map(([k,l])=>`<button class="${manageMode===k?'selected':''}" data-manage-mode="${k}">${l} ${counts[k]}</button>`).join('')}</div><div class="manage-list">${body||'<p class="empty">沒有符合條件的資料。</p>'}</div><p class="health-footnote">回收桶內的資料仍然保存在加密資料庫中。永久刪除無法復原，請先確認已有需要的備份。</p>`;
+}
+
+/* ---------- Reminder Center 1.0 ---------- */
+let reminderFilter = 'active';
+const reminderDateLabel = day => {
+  const n = diffDays(day);
+  return n < 0 ? `逾期 ${-n} 天 · ${day}` : n === 0 ? '今天' : `${n} 天後 · ${day}`;
+};
+function reminderItems() {
+  const out = [];
+  const add = (kind, id, occurrence, title, detail, date, targetKey) => {
+    const key = `${kind}:${id}:${occurrence}`;
+    const state = db.reminderStates?.[key] || {};
+    if (state.dismissedAt || (state.snoozedUntil && state.snoozedUntil > today())) return;
+    out.push({ key, kind, id, occurrence, title, detail, date, targetKey, read: !!state.readAt, state });
+  };
+  for (const t of activeRecords('tasks')) {
+    if (t.done || !t.due || !/^\d{4}-\d{2}-\d{2}$/.test(t.due)) continue;
+    const n = diffDays(t.due);
+    if (n <= 7) add('task', t.id, t.due, t.title || '未命名待辦', t.repeat ? `待辦 · ${repeatText(t)}` : '待辦事項', t.due, 'tasks');
+  }
+  for (const e of activeRecords('events')) {
+    if (!e.startDate) continue;
+    for (let i=0;i<=7;i++) {
+      const day = addDays(today(), i);
+      if (eventOccursOn(e, day)) add('event', e.id, day, e.title || '未命名行程', e.startTime ? `行程 · ${e.startTime}` : '行程安排', day, 'events');
+    }
+  }
+  for (const x of activeRecords('dates')) {
+    const day = nextDate(x);
+    if (day && (x.repeat || day >= today()) && diffDays(day) <= Math.max(0, Number(x.remind || 0))) { const cycle=x.repeat==='monthly'?'每月':x.repeat==='yearly'?'每年':''; add('date', x.id, day, x.title || '重要日期', cycle ? `重要日期 · ${cycle}` : '重要日期', day, 'dates'); }
+  }
+  for (const d of activeRecords('documents')) {
+    if (!d.expiryDate) continue;
+    const n = diffDays(d.expiryDate);
+    if (n <= Number(d.remindDays ?? 30)) add('document', d.id, d.expiryDate, d.name || '未命名文件', '文件到期日', d.expiryDate, 'documents');
+  }
+  for (const h of activeRecords('habits')) {
+    if (!(h.log || []).includes(today())) add('habit', h.id, today(), h.name || '習慣打卡', '今天尚未打卡', today(), 'habits');
+  }
+  return out.sort((a,b) => a.date.localeCompare(b.date) || Number(a.read)-Number(b.read) || a.title.localeCompare(b.title));
+}
+function reminderSummary(items) {
+  const unread = items.filter(x=>!x.read).length;
+  const overdue = items.filter(x=>diffDays(x.date)<0).length;
+  return { unread, overdue };
+}
+function reminderCenterView() {
+  const all = reminderItems();
+  const visible = reminderFilter === 'unread' ? all.filter(x=>!x.read) : all;
+  const summary = reminderSummary(all);
+  const rows = visible.map(x => `<article class="reminder-card ${x.read?'is-read':''}">
+    <div class="reminder-card-top"><span class="reminder-kind">${({task:'待辦',event:'行程',date:'重要日期',document:'文件到期',habit:'習慣'})[x.kind]}</span><time class="${diffDays(x.date)<0?'bad':diffDays(x.date)===0?'warn':''}">${esc(reminderDateLabel(x.date))}</time></div>
+    <button class="reminder-open" data-reminder-open="${esc(x.kind)}" data-id="${esc(x.id)}"><strong>${esc(x.title)}</strong><small>${esc(x.detail)}</small></button>
+    <div class="reminder-actions">${x.read?'':`<button data-reminder-action="read" data-reminder-id="${esc(x.key)}">標記已讀</button>`}<button data-reminder-action="snooze" data-reminder-id="${esc(x.key)}">稍後提醒（1 天）</button><button data-reminder-action="done" data-reminder-id="${esc(x.key)}">已處理</button></div>
+  </article>`).join('');
+  return `<div class="page-intro"><div><p class="eyebrow">REMINDER CENTER</p><h2 class="page-heading">提醒中心</h2><p class="mut">集中查看待辦、行程、重要日期、文件到期及每日習慣。</p></div></div>
+    <section class="reminder-summary"><div><strong>${all.length}</strong><small>待處理提醒</small></div><div><strong>${summary.unread}</strong><small>未讀</small></div><div><strong>${summary.overdue}</strong><small>已逾期</small></div></section>
+    <div class="reminder-toolbar"><div class="manage-tabs"><button class="${reminderFilter==='active'?'selected':''}" data-reminder-filter="active">全部提醒</button><button class="${reminderFilter==='unread'?'selected':''}" data-reminder-filter="unread">未讀 ${summary.unread}</button></div><button class="reminder-mark-all" data-reminder-mark-all>全部標記已讀</button></div>
+    <div class="reminder-list">${rows || '<div class="global-search-empty"><span>✓</span><strong>目前沒有待處理提醒</strong><small>有新行程、到期事項或待打卡習慣時會在這裡顯示。</small></div>'}</div>
+    <p class="health-footnote">提醒狀態會保存在本機加密資料中。稍後提醒會延後一天；「已處理」只關閉這次提醒，不會刪除原始資料。</p>`;
+}
+function updateReminderState(key, patch) {
+  db.reminderStates ||= {};
+  db.reminderStates[key] = { ...(db.reminderStates[key] || {}), ...patch };
+  save();
+}
+function reminderOpen(kind,id) {
+  if (kind==='task') { tab='plan'; planSection='tasks'; render(); edit('tasks',id); }
+  else if (kind==='event') { tab='plan'; planSection='calendar'; render(); edit('events',id); }
+  else if (kind==='date') { tab='plan'; planSection='life'; render(); edit('dates',id); }
+  else if (kind==='document') { tab='vault'; render(); documentDialog(id); }
+  else if (kind==='habit') { tab='plan'; planSection='life'; render(); edit('habits',id); }
 }
 
 const VIEWS = {
@@ -1104,10 +1249,14 @@ const VIEWS = {
   notes() {
     return capture() + `<input id="search" type="search" placeholder="搜尋筆記" aria-label="搜尋筆記" value="${esc(query)}"><div id="notes">${noteList()}</div>`;
   },
+  search() { return globalSearchView(); },
+  reminders() { return reminderCenterView(); },
   manage() { return manageDataView(); },
   finance() { return financeView(); },
   more() {
     return `<div class="page-intro tools-intro"><div><p class="eyebrow">WORKSPACE SETTINGS</p><h2 class="page-heading">管理與設定</h2><p class="mut">集中管理資料、安全及備份。</p></div></div>
+      <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">◷</span><div><strong>提醒中心</strong><small>查看待辦、行程、文件到期及習慣提醒</small></div></div><button class="admin-link" data-go="reminders"><span>開啟提醒中心</span><b>›</b></button></section>
+      <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">⌕</span><div><strong>全域搜尋</strong><small>搜尋所有模組的使用中資料</small></div></div><button class="admin-link" data-go="search"><span>開啟全域搜尋</span><b>›</b></button></section>
       <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">⌕</span><div><strong>資料管理</strong><small>搜尋、封存及還原工作臺資料</small></div></div><button class="admin-link" data-go="manage"><span>開啟資料管理</span><b>›</b></button></section>
       <section class="admin-section"><div class="admin-section-title"><span class="admin-section-icon">◇</span><div><strong>安全與備份</strong><small>保護及保存你的個人資料</small></div></div>
         <div class="admin-row"><div><strong>Owner PIN</strong><small>管理 6 位數快速解鎖 PIN</small></div><button class="subtle-btn" data-act="changePin">管理 <b>›</b></button></div>
@@ -1228,7 +1377,7 @@ function dashboardSettingsDialog() {
   $('#dlg').showModal();
 }
 
-const TITLES = { today: '今日', plan: '安排', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康紀錄', vault: '文件保險庫', more: '工具與設定', manage: '資料管理', finance: '簡易記賬' };
+const TITLES = { today: '今日', plan: '安排', calendar: '行事曆', tasks: '待辦', notes: '筆記', lists: '清單', life: '生活', health: '健康紀錄', vault: '文件保險庫', more: '工具與設定', manage: '資料管理', finance: '簡易記賬', search: '全域搜尋', reminders: '提醒中心' };
 const ADD = { today: 'tasks', calendar: 'events', tasks: 'tasks', notes: 'notes', lists: 'lists' };
 function render() {
   if (tab === 'today' && Array.isArray(db.dashboard) && db.dashboardV2Migrated !== true) {
@@ -1239,11 +1388,14 @@ function render() {
   $('#title').textContent = TITLES[tab];
   $('#date').textContent = new Date().toLocaleDateString('zh-TW', { month: 'long', day: 'numeric', weekday: 'short' });
   $('#main').innerHTML = VIEWS[tab]();
-  $('#fab').hidden = false;
-  const activeTab = ['plan','calendar','tasks','lists','life','finance','health','vault'].includes(tab) ? 'plan' : (['today','notes','more'].includes(tab) ? tab : 'more');
+  $('#fab').hidden = tab === 'search' || tab === 'manage' || tab === 'reminders';
+  const badge = $('#reminder-badge'); if (badge) { const count = reminderItems().length; badge.textContent = count > 99 ? '99+' : String(count); badge.hidden = count === 0; }
+  const activeTab = tab === 'search' || tab === 'manage' || tab === 'reminders' ? '' : (['plan','calendar','tasks','lists','life','finance','health','vault'].includes(tab) ? 'plan' : (['today','notes','more'].includes(tab) ? tab : 'more'));
   document.querySelectorAll('#nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab));
   if (tab === 'more' && dataKey) refreshBackupList();
 }
+
+document.querySelector('[data-open-reminders]')?.addEventListener('click',()=>{tab='reminders';reminderFilter='active';render();scrollTo(0,0);});
 
 /* ---------- 匯出匯入 ---------- */
 const DASHBOARD_WIDGET_IDS = new Set(['backup','capture','todayOverview','tasks','events','upcomingEvents','weekAtGlance','financeOverview','habits','dates','healthSummary','documentAlerts','recentNotes']);
@@ -1260,6 +1412,7 @@ function validateRestoredData(restored) {
     && (r.type !== 'sleep' || Number.isFinite(Number(r.hours)))
     && (r.type !== 'water' || Number.isFinite(Number(r.amount))))) return false;
   if (!(restored.financeTransactions || []).every(r => ['income','expense'].includes(r.type) && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && typeof r.category==='string' && r.category.length>0 && Number.isSafeInteger(r.amountCents) && r.amountCents>0 && (r.note===undefined || typeof r.note==='string'))) return false;
+  if (restored.reminderStates !== undefined && (!restored.reminderStates || typeof restored.reminderStates !== 'object' || Array.isArray(restored.reminderStates) || Object.values(restored.reminderStates).some(v=>!v || typeof v!=='object' || Array.isArray(v)))) return false;
   if (restored.dashboard !== undefined && (!Array.isArray(restored.dashboard) || !restored.dashboard.every(x => DASHBOARD_WIDGET_IDS.has(x)))) return false;
   if (restored.dashboardSizes !== undefined && (!restored.dashboardSizes || typeof restored.dashboardSizes !== 'object' || Array.isArray(restored.dashboardSizes)
     || Object.entries(restored.dashboardSizes).some(([k,v]) => !DASHBOARD_WIDGET_IDS.has(k) || !['standard','compact'].includes(v)))) return false;
@@ -1341,6 +1494,7 @@ const ACTIONS = {
 
 /* ---------- 事件 ---------- */
 const go = e => {
+  if (e.target.closest('[data-open-search]')) { tab = 'search'; render(); $('#global-search-input')?.focus(); scrollTo(0,0); return; }
   if (e.target.closest('[data-lock-now]')) { lockVault('你已手動鎖定個人工作臺。'); return; }
   const b = e.target.closest('[data-tab]');
   if (b) { tab = b.dataset.tab; if (tab === 'plan' && !['calendar','tasks','lists','life'].includes(planSection)) planSection='calendar'; render(); scrollTo(0, 0); }
@@ -1355,6 +1509,20 @@ $('#form').onclick = e => {
   else if (b?.dataset.healthQ) { const type=b.dataset.healthQ; $('#dlg').close(); healthAddDialog(type); }
 };
 $('#fab').onclick = () => { if(tab==='finance') financeDialog(); else if(tab==='health') healthQuickDialog(); else if(tab==='vault') documentDialog(); else if(['calendar','tasks','lists','life'].includes(tab)) edit(({calendar:'events',tasks:'tasks',lists:'lists',life:'dates'})[tab]); else quickCaptureDialog(); };
+function openGlobalSearchResult(key, id, listId = '') {
+  const item = key === 'listItems' ? (db.lists || []).find(x => x.id === listId)?.items?.find(x => x.id === id) : (db[key] || []).find(x => x.id === id);
+  if (!item) { toast('這筆資料已不存在或已移至封存／回收桶'); return; }
+  if (key === 'events') { tab='plan'; planSection='calendar'; render(); edit('events',id); }
+  else if (key === 'tasks') { tab='plan'; planSection='tasks'; render(); edit('tasks',id); }
+  else if (key === 'notes') { tab='notes'; render(); edit('notes',id); }
+  else if (key === 'lists') { tab='plan'; planSection='lists'; render(); edit('lists',id); }
+  else if (key === 'listItems') { tab='plan'; planSection='lists'; render(); const card=document.querySelector(`[data-list-card="${CSS.escape(listId)}"]`); card?.scrollIntoView({behavior:'smooth',block:'center'}); if(card){card.classList.add('search-target-pulse');setTimeout(()=>card.classList.remove('search-target-pulse'),1500);} }
+  else if (key === 'dates' || key === 'habits') { tab='plan'; planSection='life'; render(); edit(key,id); }
+  else if (key === 'healthRecords') { tab='health'; render(); healthAddDialog(item.type,id); }
+  else if (key === 'documents') { tab='vault'; render(); documentDialog(id); }
+  else if (key === 'financeTransactions') { tab='finance'; render(); financeDialog(id); }
+}
+
 function itemAction(action, listId, id) {
   const l = db.lists.find(x => x.id === listId);
   const before = l.items.map(x => ({ ...x }));
@@ -1376,11 +1544,19 @@ $('#main').onsubmit = e => {
 $('#main').oninput = e => {
   if (e.target.id === 'draft') { db.draft = e.target.value; save(); }
   if (e.target.id === 'search') { query = e.target.value; $('#notes').innerHTML = noteList(); }
+  if (e.target.id === 'global-search-input') { globalSearchQuery=e.target.value; const clear=$('[data-search-clear]'); if(clear)clear.hidden=!globalSearchQuery; const host=$('#global-search-results'); if(host)host.innerHTML=globalSearchResults(); }
   if (e.target.id === 'manage-search') { manageQuery=e.target.value; $('#main').innerHTML=manageDataView(); $('#manage-search')?.focus(); $('#manage-search')?.setSelectionRange(manageQuery.length,manageQuery.length); }
   if (e.target.id === 'doc-search') { documentQuery = e.target.value; const y=$('#doc-category')?.value||documentCategory; $('#main').innerHTML=documentsView(); const c=$('#doc-category'); if(c)c.value=y; const q=$('#doc-search'); q?.focus(); q?.setSelectionRange(q.value.length,q.value.length); }
 };
-$('#main').onchange = e => { if (e.target.id === 'doc-category') { documentCategory=e.target.value; $('#main').innerHTML=documentsView(); } if (e.target.id === 'finance-month') { financeMonth=e.target.value||today().slice(0,7); $('#main').innerHTML=financeView(); } };
+$('#main').onchange = e => { if (e.target.id === 'global-search-category') { globalSearchCategory=e.target.value; $('#global-search-results').innerHTML=globalSearchResults(); } if (e.target.id === 'global-search-from') { globalSearchFrom=e.target.value; $('#global-search-results').innerHTML=globalSearchResults(); } if (e.target.id === 'global-search-to') { globalSearchTo=e.target.value; $('#global-search-results').innerHTML=globalSearchResults(); } if (e.target.id === 'doc-category') { documentCategory=e.target.value; $('#main').innerHTML=documentsView(); } if (e.target.id === 'finance-month') { financeMonth=e.target.value||today().slice(0,7); $('#main').innerHTML=financeView(); } };
 $('#main').onclick = e => {
+  const reminderFilterBtn=e.target.closest('[data-reminder-filter]'); if(reminderFilterBtn){reminderFilter=reminderFilterBtn.dataset.reminderFilter;render();return;}
+  const reminderAction=e.target.closest('[data-reminder-action]'); if(reminderAction){const key=reminderAction.dataset.reminderId;const action=reminderAction.dataset.reminderAction;updateReminderState(key,action==='read'?{readAt:new Date().toISOString()}:action==='snooze'?{snoozedUntil:addDays(today(),1),readAt:new Date().toISOString()}:{dismissedAt:new Date().toISOString(),readAt:new Date().toISOString()});render();return;}
+  if(e.target.closest('[data-reminder-mark-all]')){db.reminderStates ||= {};for(const item of reminderItems())db.reminderStates[item.key]={...(db.reminderStates[item.key]||{}),readAt:new Date().toISOString()};save();render();return;}
+  const reminderOpenBtn=e.target.closest('[data-reminder-open]');if(reminderOpenBtn){reminderOpen(reminderOpenBtn.dataset.reminderOpen,reminderOpenBtn.dataset.id);return;}
+  if (e.target.closest('[data-search-clear]')) { globalSearchQuery=''; const input=$('#global-search-input'); if(input)input.value=''; const clear=$('[data-search-clear]'); if(clear)clear.hidden=true; $('#global-search-results').innerHTML=globalSearchResults(); input?.focus(); return; }
+  const searchOpen=e.target.closest('[data-search-open]');
+  if(searchOpen){ openGlobalSearchResult(searchOpen.dataset.searchOpen,searchOpen.dataset.id,searchOpen.dataset.listId||''); return; }
   const planBtn=e.target.closest('[data-plan-section]');
   if(planBtn){planSection=planBtn.dataset.planSection;tab='plan';render();return;}
   const manageBtn=e.target.closest('[data-manage-action],[data-manage-mode]');
