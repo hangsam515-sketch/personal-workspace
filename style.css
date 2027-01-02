@@ -388,3 +388,6 @@ header [data-open-search] svg{width:21px;height:21px;fill:none;stroke:currentCol
 .reminder-actions{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px;border-top:1px solid var(--line)}
 .reminder-actions button{padding:6px 9px;font-size:10px;color:var(--mut);background:var(--bg)}
 @media(max-width:390px){header{gap:5px}header>div{flex:1;min-width:0}header .iconbtn{width:39px;height:39px}.reminder-toolbar{align-items:flex-start;flex-direction:column}.reminder-mark-all{align-self:flex-end}}
+
+/* V1.9 finance recurring-rule controls */
+.finance-heading .inline-actions{display:flex;gap:8px;flex-wrap:wrap}

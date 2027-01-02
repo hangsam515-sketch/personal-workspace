@@ -1,7 +1,7 @@
 'use strict';
 const KEY = 'personal-workbench.v1';
 // 舊版的應付款／進度款資料如果存在，會原樣保留在儲存和備份裡
-const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], reminderStates: {}, dashboard: ['backup','todayOverview','capture','tasks','events','financeOverview','healthSummary','documentAlerts','recentNotes'], dashboardV2Migrated: true, draft: '', lastBackup: '' });
+const EMPTY = () => ({ tasks: [], notes: [], lists: [], dates: [], habits: [], events: [], healthRecords: [], documents: [], financeTransactions: [], recurringFinanceRules: [], reminderStates: {}, dashboard: ['backup','todayOverview','capture','tasks','events','financeOverview','healthSummary','documentAlerts','recentNotes'], dashboardV2Migrated: true, draft: '', lastBackup: '' });
 const LISTS = ['tasks', 'notes', 'lists', 'dates', 'habits', 'events', 'healthRecords', 'documents', 'financeTransactions'];
 const activeRecords = key => (db[key] || []).filter(x => !x.archivedAt && !x.deletedAt);
 const managedRecordLabel = (key, x) => ({tasks:x.title,notes:x.text,lists:x.name,dates:x.title,habits:x.name,events:x.title,healthRecords:({weight:'體重紀錄',workout:'運動紀錄',sleep:'睡眠紀錄',water:'飲水紀錄'}[x.type]||'健康紀錄'),documents:x.name,financeTransactions:`${x.category || '記賬'}${x.note ? ' · '+x.note : ''}`,listItems:x.text}[key] || '資料');
@@ -298,6 +298,7 @@ function showGate(mode, message = '') {
   if (pinButton) pinButton.onclick = () => showGate('unlock');
 }
 function revealApp() {
+  generateDueFinanceTransactions();
   document.querySelectorAll('body > header, body > main, body > nav, body > #fab, body > #toast').forEach(x => x.hidden = false);
   render();
 }
@@ -965,6 +966,49 @@ const FINANCE_CATEGORIES = {
 let financeMonth = today().slice(0,7);
 const financeMoney = cents => 'RM ' + (Math.abs(Number(cents)||0)/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
 const financeSigned = (type,cents) => `${type==='income'?'+':'−'} ${financeMoney(cents)}`;
+function financeDateAdd(date, frequency) {
+  const [y,m,d]=date.split('-').map(Number);
+  if(frequency==='weekly'){const x=new Date(y,m-1,d+7);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`;}
+  const targetMonth=m; const last=new Date(y,m+1,0).getDate();
+  const x=new Date(y,m,d>last?last:d);
+  return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`;
+}
+function generateDueFinanceTransactions() {
+  db.recurringFinanceRules ||= [];
+  let created=0;
+  for(const rule of db.recurringFinanceRules){
+    if(rule.paused) continue;
+    let guard=0;
+    while(rule.nextDate && rule.nextDate<=today() && (!rule.endDate || rule.nextDate<=rule.endDate) && guard<120){
+      const exists=(db.financeTransactions||[]).some(x=>x.recurringRuleId===rule.id && x.date===rule.nextDate);
+      if(!exists){db.financeTransactions.push({id:uid(),createdAt:Date.now(),type:rule.type,date:rule.nextDate,category:rule.category,amountCents:rule.amountCents,note:rule.note||'',recurringRuleId:rule.id});created++;}
+      rule.nextDate=financeDateAdd(rule.nextDate,rule.frequency); guard++;
+    }
+    if(rule.endDate && rule.nextDate>rule.endDate) rule.paused=true;
+  }
+  if(created){save();toast(`已自動建立 ${created} 筆定期交易`);}
+  return created;
+}
+function recurringFinanceDialog(){
+  const cats=FINANCE_CATEGORIES.expense;
+  $('#form').innerHTML=`<h2>新增定期交易</h2>
+    <p class="mut">系統會在 App 解鎖時補齊已到期的交易；不會在 App 關閉時執行。</p>
+    <label>交易類型<select name="type" id="finance-rule-type"><option value="expense">支出 Expense</option><option value="income">收入 Income</option></select></label>
+    <label>金額（MYR）<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0.00" required></label>
+    <label>分類<select name="category" id="finance-rule-category">${cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></label>
+    <label>首次交易日期<input name="nextDate" type="date" value="${today()}" required></label>
+    <label>重複週期<select name="frequency"><option value="monthly">每月</option><option value="weekly">每週</option></select></label>
+    <label>結束日期（選填）<input name="endDate" type="date"></label>
+    <label>備註（選填）<input name="note" maxlength="120" placeholder="例如：手機費"></label>
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary">建立定期規則</button></div>`;
+  const typeEl=$('#finance-rule-type'), catEl=$('#finance-rule-category');
+  typeEl.onchange=()=>{catEl.innerHTML=FINANCE_CATEGORIES[typeEl.value].map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');};
+  $('#form').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget),amount=Number(f.get('amount')),nextDate=String(f.get('nextDate')||''),endDate=String(f.get('endDate')||''),type=String(f.get('type')),frequency=String(f.get('frequency')),category=String(f.get('category'));
+    if(!Number.isFinite(amount)||amount<=0||amount>999999999||!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)||!['monthly','weekly'].includes(frequency)||!FINANCE_CATEGORIES[type]?.includes(category)||(endDate&&(!/^\d{4}-\d{2}-\d{2}$/.test(endDate)||endDate<nextDate))){alert('請檢查金額、日期及定期規則設定。');return;}
+    db.recurringFinanceRules ||= [];db.recurringFinanceRules.push({id:uid(),type,amountCents:Math.round(amount*100),category,nextDate,endDate,frequency,note:String(f.get('note')||'').trim(),paused:false,createdAt:Date.now()});
+    save();$('#dlg').close();generateDueFinanceTransactions();tab='finance';render();toast('定期交易規則已建立');};
+  $('#form .cancel').onclick=()=>$('#dlg').close();$('#dlg').showModal();
+}
 function financeView() {
   const rows=activeRecords('financeTransactions').filter(x=>String(x.date||'').slice(0,7)===financeMonth).sort((a,b)=>b.date.localeCompare(a.date)||(b.createdAt||0)-(a.createdAt||0));
   const income=rows.filter(x=>x.type==='income').reduce((n,x)=>n+x.amountCents,0);
@@ -973,9 +1017,11 @@ function financeView() {
   rows.filter(x=>x.type==='expense').forEach(x=>byCategory[x.category]=(byCategory[x.category]||0)+x.amountCents);
   const categoryRows=Object.entries(byCategory).sort((a,b)=>b[1]-a[1]).map(([name,total])=>`<div class="finance-category-row"><span>${esc(name)}</span><strong>${financeMoney(total)}</strong></div>`).join('');
   const transactionRows=rows.map(x=>`<article class="finance-transaction"><div class="finance-transaction-copy"><strong>${esc(x.category)}</strong><small>${esc(x.date)}${x.note?` · ${esc(x.note)}`:''}</small></div><strong class="finance-amount ${x.type==='income'?'income':'expense'}">${financeSigned(x.type,x.amountCents)}</strong><div class="finance-transaction-actions"><button data-finance-edit="${esc(x.id)}">編輯</button><button data-finance-delete="${esc(x.id)}">刪除</button></div></article>`).join('');
-  return `<div class="finance-heading"><div><p class="mut">簡單記錄日常收入與支出</p><button class="primary" data-act="financeAdd">＋ 新增交易</button></div><label class="finance-month-label">月份<input id="finance-month" type="month" value="${esc(financeMonth)}"></label></div>
-    <div class="finance-summary"><article><small>本月收入</small><strong class="income">${financeMoney(income)}</strong></article><article><small>本月支出</small><strong class="expense">${financeMoney(expense)}</strong></article><article class="finance-net"><small>本月結餘</small><strong class="${income-expense<0?'expense':'income'}">${income-expense<0?'− ':''}${financeMoney(income-expense)}</strong></article></div>
+  const rules=(db.recurringFinanceRules||[]).map(r=>`<article class="finance-transaction"><div class="finance-transaction-copy"><strong>${esc(r.category)} · ${r.frequency==='monthly'?'每月':'每週'}</strong><small>${financeMoney(r.amountCents)} · 下次 ${esc(r.nextDate)}${r.paused?' · 已暫停':''}</small></div><div class="finance-transaction-actions"><button data-finance-rule-toggle="${esc(r.id)}">${r.paused?'啟用':'暫停'}</button><button data-finance-rule-delete="${esc(r.id)}">刪除</button></div></article>`).join('');
+  return `<div class="finance-heading"><div><p class="mut">簡單記錄日常收入與支出</p><div class="inline-actions"><button class="primary" data-act="financeAdd">＋ 新增交易</button><button class="subtle-btn" data-act="financeRuleAdd">＋ 定期交易</button></div></div><label class="finance-month-label">月份<input id="finance-month" type="month" value="${esc(financeMonth)}"></label></div>` +
+    `<div class="finance-summary"><article><small>本月收入</small><strong class="income">${financeMoney(income)}</strong></article><article><small>本月支出</small><strong class="expense">${financeMoney(expense)}</strong></article><article class="finance-net"><small>本月結餘</small><strong class="${income-expense<0?'expense':'income'}">${income-expense<0?'− ':''}${financeMoney(income-expense)}</strong></article></div>
     ${section('支出分類',categoryRows,'本月尚無支出紀錄')}
+    ${section('定期交易規則',rules,'尚未設定定期交易')}
     ${section(`交易紀錄 · ${rows.length} 筆`,transactionRows,'本月尚無交易紀錄')}
     <p class="health-footnote">這是簡易收支紀錄，不管理現金／銀行帳戶餘額，也不處理轉帳或信用卡。</p>`;
 }
@@ -1418,6 +1464,8 @@ function validateRestoredData(restored) {
     || Object.entries(restored.dashboardSizes).some(([k,v]) => !DASHBOARD_WIDGET_IDS.has(k) || !['standard','compact'].includes(v)))) return false;
   if (!(restored.lists || []).every(l => okList(l.items)) || !(restored.habits || []).every(h => Array.isArray(h.log))
     || !(restored.dates || []).every(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date))) return false;
+  if (restored.recurringFinanceRules !== undefined && !Array.isArray(restored.recurringFinanceRules)) return false;
+  if (!(restored.recurringFinanceRules || []).every(r => r && typeof r.id==='string' && ['income','expense'].includes(r.type) && Number.isSafeInteger(r.amountCents) && r.amountCents>0 && typeof r.category==='string' && /^\d{4}-\d{2}-\d{2}$/.test(r.nextDate) && ['weekly','monthly'].includes(r.frequency) && typeof r.paused==='boolean' && (r.endDate===undefined || r.endDate==='' || /^\d{4}-\d{2}-\d{2}$/.test(r.endDate)))) return false;
   return true;
 }
 function download(name, text, type) {
@@ -1430,6 +1478,7 @@ const ACTIONS = {
   dashboardSettings() { dashboardSettingsDialog(); },
   quickCapture() { quickCaptureDialog(); },
   financeAdd() { financeDialog(); },
+  financeRuleAdd() { recurringFinanceDialog(); },
   changePin() {
     $('#form').innerHTML = `<h2>設定／更改 PIN</h2>
       <p class="mut">請先驗證 Owner Master Password，再設定新的 6 位數 PIN。PIN 僅作為本機快速解鎖憑證。</p>
@@ -1561,6 +1610,10 @@ $('#main').onclick = e => {
   if(planBtn){planSection=planBtn.dataset.planSection;tab='plan';render();return;}
   const manageBtn=e.target.closest('[data-manage-action],[data-manage-mode]');
   if(manageBtn){ const d=manageBtn.dataset; if(d.manageMode){manageMode=d.manageMode;render();} else if(d.manageAction==='archive')moveToArchive(d.type,d.id); else if(d.manageAction==='trash')moveToRecycle(d.type,d.id); else if(d.manageAction==='restore')restoreManaged(d.type,d.id); else if(d.manageAction==='purge')permanentDelete(d.type,d.id); return; }
+  const financeRuleToggle=e.target.closest('[data-finance-rule-toggle]');
+  if(financeRuleToggle){const r=(db.recurringFinanceRules||[]).find(x=>x.id===financeRuleToggle.dataset.financeRuleToggle);if(r){r.paused=!r.paused;save();render();toast(r.paused?'定期規則已暫停':'定期規則已啟用');}return;}
+  const financeRuleDelete=e.target.closest('[data-finance-rule-delete]');
+  if(financeRuleDelete){const r=(db.recurringFinanceRules||[]).find(x=>x.id===financeRuleDelete.dataset.financeRuleDelete);if(r&&confirm('刪除這項定期規則？已生成的交易不會被刪除。')){db.recurringFinanceRules=db.recurringFinanceRules.filter(x=>x.id!==r.id);save();render();toast('定期規則已刪除');}return;}
   const financeEdit=e.target.closest('[data-finance-edit]');
   if(financeEdit){financeDialog(financeEdit.dataset.financeEdit);return;}
   const financeDelete=e.target.closest('[data-finance-delete]');
